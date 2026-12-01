@@ -6,6 +6,12 @@
 
 > 当前版本：**0.0.1-m0**。已提供可编译的 C 基础工程、帮助/版本命令和只读环境检查。尚未实现蓝牙扫描、连接、收音与屏幕 UI，尚未完成真实板端验收。
 
+## 部署与更新
+
+请先看 **[部署与更新指南](DEPLOYMENT.md)**：包含首次安装、下载、编译、运行、后续更新，以及换到其他 C 项目时需要替换的内容。
+
+M0 检查含义见 [板端操作说明](docs/BOARD_SETUP.md)，实际测试结果见 [验证记录](docs/VALIDATION.md)。
+
 ## 开发语言与风格
 
 按用户明确指定的 `embedded-linux-c-style` 技能组织代码，采用正点原子 I.MX6U 教材蒸馏的 Linux/POSIX 过程式 C 风格。
@@ -43,38 +49,6 @@
 Windows 编写 C 源码 → MobaXterm SSH/SFTP 或板端 Git 更新 → 香橙派安装 GCC、Make 与必要开发库 → 在板端编译 → 运行 ARM64 可执行程序。前期不要求 Ubuntu 虚拟机或交叉编译。
 
 `git pull` 只更新源码；之后需要执行构建并启动程序。M0 仅需要 GCC/Make 和系统 C 库，不需要 Python、libdbus 或 libopus；蓝牙和解码依赖在 M1 再加入。
-
-## 在香橙派上开始
-
-以下命令在 **MobaXterm 连接板子后的 SSH 终端**运行。
-
-首次准备：
-
-```bash
-sudo apt update
-sudo apt install -y git build-essential
-git clone https://github.com/AuYeung0227/AllWinA733-Orange_Pi_3W_Upper_Computer.git
-cd AllWinA733-Orange_Pi_3W_Upper_Computer
-make
-make check
-./build/smartglass_upper --check
-```
-
-已经下载过项目后：
-
-```bash
-cd ~/AllWinA733-Orange_Pi_3W_Upper_Computer
-git pull --ff-only
-make
-make check
-./build/smartglass_upper --check
-```
-
-clone 到其他位置时请相应调整 cd 路径。上一条命令失败时先处理错误，再继续后续步骤；自己修改过的源码先提交或备份，不用强制覆盖来解决 pull 冲突。
-
-`--check` 默认检查当前目录，也支持 `--check --storage-path=/已有目录`。退出码 0 只表示基础查询完成，1 表示系统/存储查询失败，2 表示参数错误；不表示 BLE 或录音通过。检查程序不创建录音目录，也不扫描或连接眼镜。
-
-详见 [板端操作说明](docs/BOARD_SETUP.md)、[M0 实现说明](docs/M0.md)、[验证记录](docs/VALIDATION.md)和[来源核查](docs/PROVENANCE.md)。
 
 ## 首版能力边界
 
