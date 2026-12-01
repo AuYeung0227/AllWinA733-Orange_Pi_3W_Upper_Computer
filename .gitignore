@@ -1,14 +1,18 @@
-# Python / build
-__pycache__/
-*.py[cod]
-.venv/
-venv/
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
+# C build output
 build/
 dist/
-*.egg-info/
+*.o
+*.d
+*.a
+*.so
+*.so.*
+*.out
+*.elf
+*.map
+*.gcda
+*.gcno
+*.gcov
+compile_commands.json
 
 # Private runtime data
 Recordings/
@@ -41,5 +45,8 @@ config.local.*
 .DS_Store
 Thumbs.db
 
-# Models are acquired separately
+# Editor and model files
+.vscode/
+.idea/
+*.swp
 models/
