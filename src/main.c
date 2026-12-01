@@ -252,7 +252,7 @@ int main(int argc, char **argv)
         goto out; /* չʾ����������� */
     }
     if (0 > recording_start(&recording, root)) { /* ����׼����֮ǰ�ͽ����н���С� */
-        perror("recording_start error"); /* Ŀ¼���ڴ������ϵͳ�ӿڽ��͡� */
+        fprintf(stderr, "¼����̨��ʼ��ʧ�ܣ���鿴��ǰ��Ŀ¼���ڴ�� pthread ����\n"); /* �����̷߳���������ͳ� errno�� */
         goto out; /* ����û��������ʱ���ġ� */
     }
     if (0 > ble_connect(&link, address, &stop_requested)) /* ָ���豸��Э�鶼ͨ����Ż�ȡ��֪ͨ FD�� */

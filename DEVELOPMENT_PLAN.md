@@ -1,7 +1,7 @@
 # 开发计划：AllWinA733（Orange_Pi_3W_Upper_Computer）
 
 日期：2026-12-01（Asia/Shanghai）  
-状态：M0 基础工程、自动化测试及用户板端基础检查已完成；BLE 与屏幕仍待后续开发和板测。
+状态：M0 已通过用户板端基础检查；M1 C 接收软件及 x64/ARM64 自动测试完成，真实眼镜验收仍待执行。
 
 ## 1. 已确定的开发方向
 
@@ -24,7 +24,7 @@
 - `main → 初始化/配置 → 循环处理 → 退出/清理`。
 - 小写下划线函数/变量，4 空格缩进；函数左花括号另起一行。
 - 按职责划分少量 `.c/.h`，内部 helper 使用 `static`，不用设备对象体系。
-- 中文注释解释步骤、数据含义和资源动作。
+- 按用户追加要求，为每条新增/修改 C 语句提供中文注释，解释步骤、参数、数据单位、判断依据和资源动作。
 - 原生 `open/read/write/ioctl/mmap/close`，普通文件按实际需要使用 `FILE *`。
 - `pthread` 处理必要的并发，`poll` 处理就绪等待，避免空转和休眠轮询。
 - 同步状态明确使用 mutex/cond；条件变量等待在 while 中重检条件，不用未同步全局变量传数据。
@@ -69,7 +69,7 @@ AllWinA733-Orange_Pi_3W_Upper_Computer/
   build/
 ```
 
-上表为后续模块规划。当前 M0 只实现 src/main.c、src/env_check.c、include/app.h、include/env_check.h、Makefile 和命令行测试。M1 再建立通信、协议、存储和解码模块；lcd/touch/playback 在 M3 增加，不创建空框架。
+上表为远期模块规划。M1 已实现 main.c、env_check.c、ble.c、protocol.c、recording.c 及对应头文件、Makefile 和测试。为保持轻量，libopus 解码与 WAV helper 暂内聚于文件所有者 recording.c，不建立只转发调用的额外层。lcd/touch/playback 在 M3 增加。
 
 ## 3. 硬件与系统基线
 
@@ -140,7 +140,7 @@ flowchart LR
 - wav.c：明确编码 RIFF/PCM 字段、记录样本数量、修正长度并完成文件；不依赖 C 结构体填充恰好匹配文件格式。
 - lcd.c / touch.c：M3 的显示和输入；playback.c 按 ALSA 路线实现播放。
 
-M1 首先采用必要的蓝牙处理、录音写入和后台转换线程，不提前增加线程池或通用事件总线。共享命令和状态使用有界结构与明确同步；每个资源的所有者、锁和关闭顺序写入实现说明。
+M1 当前采用主线程处理蓝牙/异步控制，唯一后台线程完成文件写入与逐包解码；512 项有界队列用 mutex/cond 同步，不持锁进行写盘或解码。不增加线程池或通用事件总线。资源所有权见 docs/M1.md。
 
 接收处理只做有界复制和投递，不在高频通知路径写盘、解码或推理。队列满要报告不完整，不无限分配内存。无屏幕模式必须可独立编译运行。
 
@@ -154,7 +154,7 @@ M1 首先采用必要的蓝牙处理、录音写入和后台转换线程，不�
 - 不能把仅服务端可用的选项当成客户端协商结果。
 - 不硬编码虚假 MTU，不跳过编码、包长和包号校验。
 - 客户端回调或 fd 读取按官方 API 检查返回值，明确释放 D-Bus 消息、连接及取得的 fd。
-- 重连重新校验服务，跨连接录音分开保存。
+- 当前不自动重连；重新运行连接时重新校验服务，跨连接录音分开保存。
 - 重连不自动重放 start/stop/auto/standby 等有副作用的命令。
 - 自动连接只针对明确选定设备，不在多个同名眼镜间任意选择。
 - 不将“连接成功”显示成“正在录音”。
@@ -191,7 +191,7 @@ Recordings/
 - 系统 I/O、Opus 返回值与文件格式错误分别处理。
 - 检查点初始目标为每秒一次；不能宣称突然断电最多只损失 1 秒。
 - 恢复只能使用已落盘且可验证的连续前缀，保留失败源文件和恢复标记。
-- 状态至少区分 receiving / queued / converting / ready / error / recovered。
+- M1 流式解码使用 receiving / ready / error；启动恢复及 recovered 状态在 M2 增加，不假装当前已有恢复或转换队列。
 - 磁盘不足明确报告并停止新增本地写入，不自动删除旧录音，不将本地保存失败当成眼镜停止。
 - WAV 数据约 115.2MB/小时，原始包和日志另计；保留时长依据实际空间估算。
 - M2 设定长期手动录音的换卷阈值，避免单文件无界增长。
@@ -242,7 +242,7 @@ git pull 只更新源码，不会自动编译、安装依赖或重启。每次�
 
 前期不要求 Ubuntu 虚拟机，也不要求 Windows 上交叉编译。后续需要工具链时再提供 ARM64 交叉编译配置，不能把 x86_64 虚拟机上通过等同于板测通过。
 
-M0 已提供 Makefile，可直接 make、make check 和运行 ./build/smartglass_upper --check。M0 不链接 BLE/Opus 库；目前 --check 只读查询基础环境，不建立连接。操作步骤见 docs/BOARD_SETUP.md，后续依赖在 M1 才增加。
+M1 已提供 Makefile，运行依赖为 libdbus-1/libopus，--check 仍只读查询。升级时安装 pkg-config、libdbus-1-dev、libopus-dev 和 BlueZ/dbus 软件包，再 pull、make、make check。操作见 DEPLOYMENT.md，逐句注释与代码阅读顺序见 docs/CODE_GUIDE.md。
 
 ## 10. 后续语音处理
 
@@ -279,7 +279,11 @@ M0 是可交付基础工程，不包含扫描、连接、录音或屏幕功能�
 
 ### M1：C 无屏幕接收
 
-交付：Makefile、C 命令行入口、BlueZ 通信、包检查、原始包保存、libopus 解码和 WAV。
+已交付 Makefile、C 命令行入口、BlueZ 通信、包检查、原始包保存、libopus 解码和 WAV。真实眼镜验收未完成。
+
+- [x] 新增/修改语句逐句中文注释，约束写入 AGENTS.md。
+- [x] x64 与 ARM64 原生构建、17 项 CLI、协议/WAV 分段和 9 个隔离 BlueZ 场景通过。
+- [x] 两种架构上的 ASan/UBSan 通过，实际源码基线与证据见 docs/VALIDATION.md。
 
 - [ ] 实际板子编译通过，扫描并连接眼镜，验证 codec 与实际 MTU >= 166。
 - [ ] 手动录音 10 分钟，停止后得到可播放、格式及样本数匹配实际接收帧的 WAV。

@@ -1,84 +1,98 @@
 # 部署与更新指南
 
-适用：Orange Pi Zero 3W，Armbian / Ubuntu / Debian，板端编译 C 程序。
+目标：Orange Pi Zero 3W，Armbian / Ubuntu / Debian，板端编译 C。
 
-**所有命令都在 MobaXterm 连接板子后的 SSH 终端运行。** M0 只检查环境，不要求接屏幕或眼镜，也不会开始录音。
+**以下命令在 MobaXterm 连接板子后的 SSH 终端执行。** M1 不需要屏幕；真实收音时需要眼镜开机并能被蓝牙发现。
 
 ## 1. 首次部署
 
 ```bash
-# 安装 Git、GCC 和 Make
 sudo apt update
-sudo apt install -y git build-essential
-
-# 下载源码到用户目录
+sudo apt install -y git build-essential pkg-config libdbus-1-dev libopus-dev bluez dbus
 cd ~
 git clone https://github.com/AuYeung0227/AllWinA733-Orange_Pi_3W_Upper_Computer.git
 cd AllWinA733-Orange_Pi_3W_Upper_Computer
-
-# 编译、测试、运行环境检查
 make
 make check
-./build/smartglass_upper --check
+./build/smartglass_upper --version
+./build/smartglass_upper --scan
 ```
 
-任一步报错，先处理该错误再继续。只有安装软件包需要 sudo，编译和运行使用普通用户。
+安装软件包用 sudo；编译与运行先使用普通用户。任一步失败先处理，再继续下一步。
 
-## 2. 后续更新
+## 2. 已有 M0：更新到 M1
 
-已经下载过仓库后，不用再次 clone：
+M1 新增 C 开发库，不能只 pull 而不安装依赖：
 
 ```bash
+sudo apt update
+sudo apt install -y pkg-config libdbus-1-dev libopus-dev bluez dbus
 cd ~/AllWinA733-Orange_Pi_3W_Upper_Computer
 git status --short
 git pull --ff-only
 make
 make check
-./build/smartglass_upper --check
+./build/smartglass_upper --scan
 ```
 
-若 git status 显示自己修改过的文件，先保留修改再更新；不要强制覆盖。克隆到其他位置时，调整 cd 路径。
+以后仍按 git pull --ff-only → make → make check → 运行的顺序。若有自己的源码修改先提交或备份，不强制覆盖。
 
-## 3. 每一步做什么
+## 3. 连接并测试录音
 
-| 命令 | 作用 |
+扫描默认十秒，会显示候选名称及地址，可能含缓存。先退出 Windows 上位机、nRF Connect 等占用同一眼镜的客户端。
+
+**把下面引号中的文字替换成扫描到的眼镜地址，再运行：**
+
+```bash
+GLASS_ADDRESS='替换为扫描到的眼镜地址'
+./build/smartglass_upper --connect="$GLASS_ADDRESS" --manual --record-dir=Recordings
+```
+
+程序应显示 codec=21 和实际 MTU>=166；不固定为 517。
+
+1. 讲话约十秒。
+2. 在同一个终端输入 stop 并回车。
+3. 等控制应答，并等待无新包约两秒，出现片段保存信息。
+4. 输入 quit 回车退出本机接收。
+5. 在 MobaXterm 左侧 SFTP 中查看项目的 Recordings 日期目录。
+
+不加 --manual 时只连接和订阅，不主动发送 start。自动模式需眼镜已录好声纹模板。Ctrl+C/quit/时限结束仅关闭本机，不保证停止眼镜录音。
+
+## 4. 常用参数和命令
+
+| 内容 | 作用 |
 |---|---|
-| git clone | 首次下载仓库及版本历史 |
-| git pull --ff-only | 更新当前仓库源码；不能快进时停止 |
-| make | 把 C 源码编译成板子能运行的程序 |
-| make check | 执行本项目的命令行行为测试 |
-| ./build/smartglass_upper --check | 运行 M0 只读环境检查 |
-| ./build/smartglass_upper --version | 查看当前可执行程序版本 |
+| --check | 保留 M0 只读环境检查 |
+| --scan --seconds=10 | 限时扫描，不自动选设备 |
+| --connect=地址 | 连接指定眼镜，等待音频 |
+| --manual | 音频就绪后明确请求一次手动开始 |
+| --record-dir=目录 | 指定保存根目录 |
+| --adapter=hci0 | 指定控制器 |
+| --seconds=30 | 本地连接接收三十秒后退出，不发送 stop |
+| 运行中输入 start / stop / auto / standby | 发送对应控制请求 |
+| 运行中输入 quit | 本机收尾并退出 |
 
-**pull 不会自动编译、安装依赖或启动程序。** 当前版本运行后直接退出，尚无需要停止或重启的后台服务。
-
-## 4. 如何判断结果
-
-- make 没有错误，并生成 build/smartglass_upper。
-- make check 最后显示 PASS。
-- --check 输出系统、内存、存储和设备入口信息。
-- 环境检查的退出码：0 为基础查询完成，1 为系统/存储查询失败，2 为参数错误。
-- HCI 或 D-Bus 入口存在，不等于眼镜连接、MTU 或音频接收已验证。
-
-M0 尚未实现 BLE 收音、WAV 生成和屏幕交互；后续功能加入时，本指南同步更新。
+git clone 是首次下载；git pull 只更新源码；make 编译；make check 测试。pull 不会编译、安装依赖或重启服务。
 
 ## 5. 常见问题
 
 | 现象 | 处理 |
 |---|---|
-| git / make / cc 找不到 | 确认执行过 git build-essential 安装命令 |
-| not a git repository | 先 cd 进入 clone 得到的项目目录 |
-| pull 提示本地修改或不能快进 | 先提交或备份自己的修改，保留提示再处理 |
-| 编译失败 | 保留第一条编译错误，先处理再继续 |
-| Exec format error | 确认程序为 Linux ARM64；在板端重新编译，不直接运行 Windows 或 x86 程序 |
-| --check 提示存储路径不存在 | 指定已有目录，或在项目目录使用默认检查 |
+| dbus-1/opus 找不到或头文件缺失 | 安装 pkg-config libdbus-1-dev libopus-dev |
+| not a git repository | 先 cd 进入 clone 的项目目录 |
+| 控制器不可用 / NotReady | 查看 bluetoothctl show、systemctl status bluetooth，必要时手动 bluetoothctl power on |
+| 设备已连接或通知被占用 | 先退出其他连接眼镜的软件 |
+| 实际 MTU 小于 166 | 保留完整错误，检查固件和 BlueZ 链路；程序不会伪造 MTU |
+| AcquireNotify 不支持 | 回传 bluetoothctl --version 和程序错误，继续按真实板端兼容性处理 |
+| 已连接但没有音频 | 检查是否用了 --manual；自动模式还需要有效声纹模板 |
+| NotAuthorized / AccessDenied | 保留错误并检查当前用户与 BlueZ 服务权限，不把它当成无线缺包 |
+| Exec format error | 在板端重新编译 Linux ARM64 程序 |
+| audio.wav.pending / status=error | 说明尚未正常完成，保留原始数据，不手动改名伪装成功 |
 
 ## 6. 换到其他 C 项目时
 
-通用流程：
+通用流程：**安装项目依赖 → clone/pull → 构建 → 测试 → 运行。**
 
-**安装该项目依赖 → clone / pull → 构建 → 测试 → 运行。**
+替换仓库、目录、依赖、构建命令及程序路径。make check 和 --scan/--check 是本项目约定，其他项目以自己的 README 为准。
 
-替换仓库地址、项目目录、依赖包、构建命令和程序路径。make check、build/smartglass_upper 和 --check 是本项目约定，其他项目以各自 README 为准。
-
-更多细节：[M0 板端操作说明](docs/BOARD_SETUP.md) · [验证记录](docs/VALIDATION.md) · [开发计划](DEVELOPMENT_PLAN.md)。
+更多：[板端说明](docs/BOARD_SETUP.md) · [M1 说明](docs/M1.md) · [验证记录](docs/VALIDATION.md)。

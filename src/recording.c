@@ -416,13 +416,18 @@ int recording_start(struct recording **result, const char *root)
     *result = NULL; /* ȷ��ʧ��ʱ������û����Чָ�롣 */
     if (PATH_MAX - 96 <= strlen(root)) { /* Ϊ���ڡ�Ƭ�α�ź��ļ��������ռ䡣 */
         errno = ENAMETOOLONG; /* ����ʧ��ԭ�� */
+        perror("recording root path error"); /* ϵͳ���ʹ����ڷ���������� */
         return -1; /* ���ض��û�Ŀ¼�� */
     }
-    if (0 > make_directories(root)) /* ��ʱֻ������Ŀ¼��Ƭ�εȴ���һ���� */
+    if (0 > make_directories(root)) { /* ��ʱֻ������Ŀ¼��Ƭ�εȴ���һ���� */
+        perror("create recording root error"); /* Ŀ¼����ʹ����ʵ errno�� */
         return -1; /* Ŀ¼������ʱ����ʼ���ա� */
+    }
     r = calloc(1, sizeof(*r)); /* һ�η���̶��������к�״̬�� */
-    if (NULL == r) /* ���������� */
+    if (NULL == r) { /* ���������� */
+        perror("calloc recording error"); /* ����ʧ��ʹ��ϵͳ������Դ�� */
         return -1; /* ������û�ж��е��̡߳� */
+    }
     strcpy(r->root, root); /* �����Ѿ���ǰ����֤�� */
     r->raw_fd = r->wav_fd = -1; /* -1 ��ʾ��δ��Ƭ���ļ��� */
     ret = pthread_mutex_init(&r->mutex, NULL); /* ��ʼ�����ٽ����������� */

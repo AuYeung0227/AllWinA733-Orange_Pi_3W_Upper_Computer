@@ -1,5 +1,46 @@
 # 验证记录
 
+## 0.1.0-m1（2026-12-01）
+
+### 软件自动测试：通过
+
+源码基线：c77cd6a56cfc08cdcec02af03d1a31e0d357d511。  
+[GitHub Actions 运行记录](https://github.com/AuYeung0227/AllWinA733-Orange_Pi_3W_Upper_Computer/actions/runs/46671913395)。
+
+linux-x64、linux-arm64 均为 success；每种架构分别运行普通构建和 ASan/UBSan：
+
+- 17 项 CLI：合法入口、参数冲突、非法地址/时限、已有路径只读、缺失/普通文件路径。
+- 合成 Opus：包号回绕、缺口、重复、倒序、坏包分段；确认 3 个 WAV 合计仅保存 5 个真正的新帧。
+- 实际 WAV 头、采样率、声道、位深和文件长度检查。
+- 9 个隔离 BlueZ 场景：扫描、正常连接/FD/MTU/控制/WAV、130 包后 HUP 排空、错误 codec、小 MTU、不支持 AcquireNotify、错误对象字典、控制被拒绝、深层损坏 Opus。
+- 损坏 Opus 必须保留 audio.packets、audio.wav.pending 和 error 元数据，不发布正常 WAV。
+- 控制应答失败不会被进程正常关闭掩盖。
+
+CI 使用 Ubuntu 24.04 x64 和 ARM64 原生 runner，不是 Orange Pi 硬件。测试总线是 dbus-run-session 创建的隔离会话，测试子进程将其地址用于模拟系统总线，不连接真实 BlueZ。
+
+### 已观察的 CI 包版本
+
+安装日志在两种架构显示：
+
+| 包 | 版本 |
+|---|---|
+| libdbus-1-dev | 1.14.10-4ubuntu4.1 |
+| libopus-dev / libopus0 | 1.4-1build1 |
+
+这些是该次 CI 的版本，不是要求用户将 Ubuntu 26.04 降级为相同版本。目标板使用自己的发行版包，并在实际联调记录版本。
+
+### 尚待真实眼镜及故障验收
+
+- A733 厂商内核/板载蓝牙上的扫描、连接、codec、实际 MTU 和 AcquireNotify。
+- 手动录音十分钟、自动模式和真实无线断开后重新运行。
+- 实际慢卡、满盘、队列饱和、长时间资源变化。
+- M2 的启动恢复、校时可信度和长期部署。
+- 屏幕、触摸、播放及语音模型。
+
+自动测试不宣称无线零丢失、准确率、实时率或断电恢复已经通过。后续此次文档更新不改变已测试源码。
+
+---
+
 ## 0.0.1-m0（2026-12-01）
 
 ### 本地已执行

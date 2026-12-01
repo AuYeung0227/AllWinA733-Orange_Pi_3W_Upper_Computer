@@ -1,74 +1,74 @@
 # AllWinA733（Orange_Pi_3W_Upper_Computer）
 
-面向 **Orange Pi Zero 3W / Allwinner A733** 的智能眼镜 **嵌入式 Linux 用户态 C 上位机**。
+面向 **Orange Pi Zero 3W / Allwinner A733** 的智能眼镜 **Linux 用户态 C 上位机**。
 
-通过 BLE 蓝牙接收眼镜音频并发送控制请求，自动创建录音目录与生成 WAV；随后接入 1024×600 屏幕，并为语音转文字、逐句说话人分析预留接口。
+> 当前软件版本：**0.1.0-m1**。已实现 BLE 扫描、指定眼镜连接、基本控制、接收 Opus、自动分目录保存和生成 WAV。x64/ARM64 自动测试通过；**真实眼镜的 MTU、10 分钟收音与无线稳定性仍待板测**，屏幕 UI 尚未实现。
 
-> 当前版本：**0.0.1-m0**。已提供可编译的 C 基础工程、帮助/版本命令和只读环境检查。用户提供的真实板端截图显示编译、11 项 CLI 测试及 M0 基础检查已通过；蓝牙扫描、连接、收音与屏幕 UI 尚未实现。
+## 部署与开始
 
-## 部署与更新
+先看 **[部署与更新指南](DEPLOYMENT.md)**，详细操作见 [板端说明](docs/BOARD_SETUP.md)。
 
-请先看 **[部署与更新指南](DEPLOYMENT.md)**：包含首次安装、下载、编译、运行、后续更新，以及换到其他 C 项目时需要替换的内容。
+M0 用户请先安装本阶段新增依赖，再更新、编译：
 
-M0 检查含义见 [板端操作说明](docs/BOARD_SETUP.md)，实际测试结果见 [验证记录](docs/VALIDATION.md)。
+```bash
+sudo apt update
+sudo apt install -y build-essential git pkg-config libdbus-1-dev libopus-dev bluez dbus
+cd ~/AllWinA733-Orange_Pi_3W_Upper_Computer
+git pull --ff-only
+make
+make check
+./build/smartglass_upper --scan
+```
 
-## 开发语言与风格
+扫描出眼镜后，按部署指南填写地址并使用 --manual 联调。连接本身不自动开始录音；运行中输入 start / stop / auto / standby，回车发送，quit 只退出本机。
 
-按用户明确指定的 `embedded-linux-c-style` 技能组织代码，采用正点原子 I.MX6U 教材蒸馏的 Linux/POSIX 过程式 C 风格。
+## 使用的 C 风格
 
-- 主体与 UI 使用 C，以轻量 `.c/.h` 模块组织，不采用 Python、PySide6 或 C++ 框架。
-- 入口采用 `main → 初始化/配置 → 循环处理 → 退出/清理`。
-- 函数与变量小写下划线，4 空格缩进，中文注释；按接口处理返回值与释放资源。
-- 使用原生文件 I/O、pthread 和 poll；避免通用设备对象、线程池、回调总线与跨平台封装。
-- BLE 使用 BlueZ D-Bus C 接口；解码使用 libopus；播放按需使用 ALSA。
-- 显示优先 FrameBuffer＋FreeType，触摸使用 Linux input_event；必须先验证板端驱动。
-- 蓝牙与 Opus 不属于该技能已有教材章节，按对应官方 C API 实现并记录必要依赖。
+遵循用户安装的 embedded-linux-c-style：
 
-编写要求见 [AGENTS.md](AGENTS.md)，完整开发路线与验收见 [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)。
+- C＋Makefile，main → 初始化 → 循环处理 → 退出/清理。
+- 轻量 .c/.h、小写下划线、4 空格缩进；**新增/修改语句逐句中文注释**，解释参数、单位、失败处理和资源所有权。
+- BlueZ D-Bus C API 负责发现、连接和真实 MTU；libopus 负责解码；pthread 负责有界队列和文件所有者。
+- 高速通知只复制入队，写盘和解码在后台线程；控制应答异步等待。
+- 不使用 Python、PySide6 或 C++ 应用框架。BlueZ/Opus 是需求所需的官方接口扩展，不冒称为教材原例程。
 
-## 开发阶段
+编写约束见 [AGENTS.md](AGENTS.md)，阅读顺序见 [代码导读](docs/CODE_GUIDE.md)。
 
-| 阶段 | 目标 | 当前状态 |
-|---|---|---|
-| M0 | 环境与协议梳理、许可核查、C 基础工程和只读检查 | 已通过用户板端基础检查 |
-| M1 | C 命令行接收：扫描、连接、控制、保存和生成 WAV | 待开发与板测 |
-| M2 | 自动归档、异常恢复与开机运行 | 待开发与板测 |
-| M3 | 1024×600 C 图形界面、录音列表和播放 | 待显示驱动确认 |
-| M4 | 语音切分、转写与说话人分析 | 后续性能评估 |
-| M5 | 可选：眼镜 BLE 状态和声纹管理协议扩展 | 后续确定范围 |
+## 录音数据
 
-## 目标环境与开发方式
+第一包到达后建立：
 
-- Orange Pi Zero 3W / A733，标称 1GB RAM。
-- Armbian 26.11.0-trunk.127 resolute / Ubuntu 26.04，aarch64。
-- 内核 6.6.98-vendor-sun60iw2，glibc 2.43。
-- 用户报告根分区约 15GB、采样时可用约 7.1GB；实际资源以运行时检查为准。
-- 蓝牙控制器已开启并报告 central 角色，实际连接和吞吐尚待测试。
-- 屏幕目标 1024×600，暂未连接。
+```text
+Recordings/YYYY-MM-DD/YYYYMMDD_HHMMSS_00001/
+  audio.packets       # 接收时间和完整有效通知
+  audio.wav           # 16kHz / mono / PCM16
+  metadata.json       # 状态、帧数、边界原因与不完整标记
+```
 
-Windows 编写 C 源码 → MobaXterm SSH/SFTP 或板端 Git 更新 → 香橙派安装 GCC、Make 与必要开发库 → 在板端编译 → 运行 ARM64 可执行程序。前期不要求 Ubuntu 虚拟机或交叉编译。
+WAV 正式完成前使用 audio.wav.pending。原始包先写入，解码错误保留原始数据和 pending，不能发布伪正常 WAV。缺包、重复、倒序、坏包处分段；当前按 2 秒收包静默推断边界，不能把一个文件当成一句话。
 
-`git pull` 只更新源码；之后需要执行构建并启动程序。M0 仅需要 GCC/Make 和系统 C 库，不需要 Python、libdbus 或 libopus；蓝牙和解码依赖在 M1 再加入。
+日期使用板子本地时区，文件名时间是否准确取决于板子校时。M1 尚未实现启动恢复或自动重连，恢复与长期部署在 M2 完善。
 
-## 首版能力边界
+## 能力边界与进度
 
-- 日常连接使用 BLE，不依赖 USB 状态通道。
-- 支持手动开始、停止、恢复自动和通讯待机的控制请求。
-- 接收的是实时 Opus 音频包，由 C 程序保存原始包并解码生成 WAV。
-- 原 Python 上位机仅作为协议、文件行为和交互参考。
-- 当前 BLE 没有完整 CPU、VAD、声纹匹配和 SD 状态，也没有声纹模板管理或历史文件下载。
-- 自动声纹触发依赖眼镜已有有效模板，首次联调使用手动录音。
-- 没有精确片段起止标记时按收包间隔推断边界，不把接收片段当作一句话。
+| 阶段 | 状态 |
+|---|---|
+| M0 基础工程和检查 | 已通过用户板端基础检查 |
+| M1 蓝牙、控制、收音、WAV | 软件与自动测试完成，真实眼镜验收待执行 |
+| M2 恢复、长期运行、开机运行 | 待开发与板测 |
+| M3 1024×600 C 屏幕 UI | 待接屏并确认驱动 |
+| M4 转写与逐句说话人分析 | 后续评估 |
+| M5 可选 BLE 固件扩展 | 后续确定 |
 
-## 来源与数据
+现有眼镜 BLE 只提供音频、编码和基本控制。CPU/VAD/声纹/SD 完整状态、声纹录入删除及历史 SD 文件下载当前未提供。自动模式需要眼镜已有有效模板，首次测试采用手动模式。
 
-M0 基础源码独立编写，不复制原上位机或教材源码。已核查上游根目录未见项目级 LICENSE；不将子依赖许可视为整个项目许可，源码复用暂不准入。后续复用前另行核查，不导入私有历史、凭据或录音。公开测试优先使用合成音频。
+收到控制应答不代表眼镜已保存或切换完成。**quit、Ctrl+C、--seconds 到时以及断开蓝牙都不会额外发送 stop，眼镜 SD 可能继续录音。**
 
-## 参考
+## 文档与验证
 
-- [原 Smart-Glass 项目](https://github.com/AuYeung0227/Smart-Glass)：协议分析基线为 main / `42c9080a8c4ccf6db3defdbb4e4b4b8f4c5b37b6`。
-- [Armbian Zero 3W](https://armbian.com/boards/orangepizero3w)
-- [BlueZ GATT API](https://bluez.readthedocs.io/en/latest/gatt-api/)
-- [D-Bus C API](https://dbus.freedesktop.org/doc/api/html/index.html)
-- [Opus C API](https://opus-codec.org/docs/opus_api-1.5/group__opus__decoder.html)
-- [Linux FrameBuffer API](https://docs.kernel.org/fb/api.html)
+- [开发计划](DEVELOPMENT_PLAN.md)
+- [M1 实现、资源所有权与限制](docs/M1.md)
+- [验证记录](docs/VALIDATION.md)
+- [来源与依赖核查](docs/PROVENANCE.md)
+
+M0/M1 基础源码独立编写，不复制上游私有历史或教材源码。录音、转写、声纹和凭据不作为源码提交。协议兼容性参考 [原 Smart-Glass](https://github.com/AuYeung0227/Smart-Glass) 的 main / 42c9080a8c4ccf6db3defdbb4e4b4b8f4c5b37b6。

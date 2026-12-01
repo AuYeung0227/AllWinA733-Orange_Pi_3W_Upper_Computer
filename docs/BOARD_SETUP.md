@@ -1,77 +1,53 @@
-# 香橙派操作说明（M0）
+# 板端操作说明
 
-## 1. 操作位置
+快速部署见 [部署指南](../DEPLOYMENT.md)，本页补充退出语义与验收步骤。
 
-在 Windows 用 MobaXterm 通过 SSH 登录香橙派，以下命令均在板子的 Linux 终端运行。不要在 Windows 本地终端直接运行 Linux 程序。
+## 当前版本
 
-M0 不要求连接屏幕或眼镜，不需要 USB 状态线。程序只进行只读查询。
+0.1.0-m1：M0 检查仍可用，新增 BLE 扫描、连接、基本控制和录音。x64/ARM64 自动测试已通过，实际眼镜无线连接和持续收音仍需在板子验证。
 
-## 2. 首次下载与构建
+## 先检查软件
 
 ```bash
-sudo apt update
-sudo apt install -y git build-essential
-git clone https://github.com/AuYeung0227/AllWinA733-Orange_Pi_3W_Upper_Computer.git
-cd AllWinA733-Orange_Pi_3W_Upper_Computer
 make
 make check
 ./build/smartglass_upper --version
 ./build/smartglass_upper --check
+bluetoothctl --version
+./build/smartglass_upper --scan
 ```
 
-只有安装软件包需要 sudo；编译和运行 M0 使用普通用户。
+make check 使用临时目录与 dbus-run-session 隔离模拟服务，不占用系统 BlueZ，也不使用真实录音。系统总线地址的测试覆盖只在测试子进程有效。
 
-Makefile 生成 build/smartglass_upper。在板上编译会生成适配板子的 ARM64 Linux 程序；从别的架构复制来的二进制不能直接代替板端构建。
+--check 不建立连接、不创建录音目录；free 字段不是 MemAvailable。HCI/socket 存在仍不能证明无线收音通过。
 
-## 3. 后续更新
+## 第一次真实眼镜测试
 
-先进入实际 clone 的目录。若使用上面的默认位置：
+1. 眼镜开机，退出其他蓝牙客户端。
+2. 执行 --scan，抄下兼容候选的地址。
+3. 按部署指南用 --connect=地址 --manual 连接。
+4. 核对 codec=21 与实际 MTU>=166。
+5. 讲话，确认接收计数增加。
+6. 输入 stop 回车，等待写入应答和约两秒无新包后的片段信息。
+7. 输入 quit，查看 Recordings 中的 audio.wav 和 metadata.json。
+8. 使用播放器验证内容，再做十分钟持续收音。
 
-```bash
-cd ~/AllWinA733-Orange_Pi_3W_Upper_Computer
-git status --short
-git pull --ff-only
-make
-make check
-./build/smartglass_upper --check
-```
+收到写入应答仅表示请求应答，不代表眼镜已保存。纯 BLE 没有完整状态，因此文件边界仍是接收间隔推断。
 
-- git pull 只同步源码，不编译、不安装依赖、不启动程序。
-- 某一步失败时先处理错误，不继续假装已更新成功。
-- 有本地修改时先提交或备份；不要通过 reset --hard 覆盖自己修改。
-- 后续有长时间录音服务时，再补充停止、升级、验证和启动流程；M0 为一次运行后退出的程序。
+## 文件与退出
 
-## 4. M0 命令
+- 一个接收片段一个目录，首包才建日期/片段目录，根目录可能在连接准备时建立。
+- audio.packets 是有效通知和接收时间，audio.wav 是 PCM16，metadata.json 记录结束原因与不完整标志。
+- 正常本机退出会排空队列。若退出切断了正在接收的片段，该片段标记 incomplete。
+- quit/Ctrl+C/--seconds/断线不自动发送 stop；眼镜 SD 可继续录音。
+- 没有自动重连；再次连接需重新运行程序，不能跨连接拼接。
+- 存储/解码错误保留原始数据和 pending；启动恢复在 M2 实现。
+- 日期按板子本地时区，校时可信度本版未检测；可用 timedatectl 查看系统时间。
 
-```bash
-./build/smartglass_upper --help
-./build/smartglass_upper --version
-./build/smartglass_upper --check
-./build/smartglass_upper --check --storage-path=/home/user
-```
+## 退出码与报告
 
-最后一条的路径只是示例，请换成你已有的目录。程序不自动创建路径、不试写文件。
+0：所选本地操作完成，不能解释为完整眼镜业务通过。  
+1：连接、协议、控制应答、接收或文件失败。  
+2：参数无效或冲突。
 
-| 退出码 | 含义 |
-|---|---|
-| 0 | 帮助/版本成功，或系统与存储基础查询完成 |
-| 1 | 系统或存储必需查询失败，例如目录不存在、路径不是目录或访问预检查失败 |
-| 2 | 参数错误，例如未知参数、多个操作或空目录参数 |
-
-缺少设备树、HCI 或 D-Bus 入口会在输出中明确报告，并不一定导致退出码 1，因为开发主机可以没有这些设备。发现 HCI 只代表存在入口，不代表蓝牙已开启、BlueZ 可用或眼镜已连接。
-
-## 5. 当前应回传什么结果
-
-运行 make、make check 和 --check 后，可将编译错误或检查输出发回用于确认环境。该程序不打印蓝牙地址、不读取录音、不上传诊断信息。
-
-目前仍待实际验证：目标板构建、BlueZ 服务、眼镜连接、真实 MTU、持续收音、屏幕和触摸。不要将 M0 输出视为这些功能已经完成。
-
-## 6. 源文件导航
-
-- src/main.c：参数解析、帮助、版本与检查入口。
-- src/env_check.c：uname/sysinfo、目录和文件系统、HCI 与系统总线入口查询。
-- include/：公开声明与版本常量。
-- Makefile：构建与测试入口。
-- tests/test_cli.sh：参数和错误路径测试。
-
-M0 没有 Python 运行依赖。M1 才加入 libdbus-1/libopus；屏幕和播放依赖在对应阶段再安装。
+发生错误时回传命令、--version、BlueZ 版本与错误文字即可。公开仓库不放用户录音或设备地址；不要把自己的完整诊断原文直接提交为源码。
