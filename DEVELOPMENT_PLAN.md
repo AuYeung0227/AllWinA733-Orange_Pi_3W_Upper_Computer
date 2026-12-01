@@ -272,6 +272,7 @@ WAV 完成 → 持久化待处理记录 → 语音切分 → 转写/说话人分
 - [x] 完成 M0 范围来源核查：基础源码独立编写，上游根目录未见项目级 LICENSE，源码复用暂不准入，详见 docs/PROVENANCE.md。
 - [x] 提供 C 基础入口、只读环境检查、Makefile 和 CLI 行为测试。
 - [x] 完成严格警告下的 Linux ARM64 交叉编译。
+- [x] 原生 Linux CLI、ASan/UBSan 与 ARM64 QEMU 行为测试全部通过，见 docs/VALIDATION.md。
 - [ ] 用户在真实香橙派运行 make check 和 --check，记录板端结果。
 
 M0 是可交付基础工程，不包含扫描、连接、录音或屏幕功能。CI 与硬件证据分别记录于 docs/VALIDATION.md。
