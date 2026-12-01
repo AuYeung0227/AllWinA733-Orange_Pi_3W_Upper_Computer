@@ -1,0 +1,78 @@
+#!/bin/sh
+# �� dbus-run-session ��ģ�� BlueZ����������ʵϵͳ������
+set -eu
+program=$1
+server=$2
+test_dir=$(mktemp -d)
+server_pid=
+cleanup()
+{
+    if [ -n "$server_pid" ]; then
+        kill "$server_pid" 2>/dev/null || true
+        wait "$server_pid" 2>/dev/null || true
+    fi
+    rm -rf -- "$test_dir"
+}
+trap cleanup 0
+trap 'exit 1' 1 2 15
+export DBUS_SYSTEM_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"
+
+start_server()
+{
+    mode=$1
+    ready="$test_dir/$mode.ready"
+    "$server" "$ready" "$mode" >"$test_dir/$mode.server" 2>&1 &
+    server_pid=$!
+    attempts=0
+    while [ ! -e "$ready" ]; do
+        attempts=$((attempts + 1))
+        if [ "$attempts" -gt 100 ] || ! kill -0 "$server_pid" 2>/dev/null; then
+            cat "$test_dir/$mode.server" >&2
+            exit 1
+        fi
+        sleep 0.05
+    done
+}
+stop_server()
+{
+    kill "$server_pid" 2>/dev/null || true
+    wait "$server_pid" 2>/dev/null || true
+    server_pid=
+}
+run_capture()
+{
+    mode=$1
+    expected=$2
+    start_server "$mode"
+    set +e
+    "$program" --connect=02:00:00:00:00:01 --manual --seconds=1 "--record-dir=$test_dir/$mode" >"$test_dir/$mode.output" 2>&1
+    status=$?
+    set -e
+    if [ "$status" -ne "$expected" ]; then
+        cat "$test_dir/$mode.output" >&2
+        cat "$test_dir/$mode.server" >&2
+        exit 1
+    fi
+    stop_server
+}
+start_server scan
+"$program" --scan --seconds=1 >"$test_dir/scan.output" 2>&1
+grep -q 'OMI Glass' "$test_dir/scan.output"
+stop_server
+
+run_capture normal 0
+wav=$(find "$test_dir/normal" -name audio.wav -print -quit)
+[ -n "$wav" ]
+[ "$(wc -c < "$wav")" -eq 1964 ]
+
+run_capture drop 1
+wav=$(find "$test_dir/drop" -name audio.wav -print -quit)
+[ -n "$wav" ]
+[ "$(wc -c < "$wav")" -eq 83244 ]
+grep -q '"incomplete": true' "$(dirname "$wav")/metadata.json"
+
+for mode in bad_codec low_mtu no_acquire malformed; do
+    run_capture "$mode" 1
+    [ -z "$(find "$test_dir/$mode" -name audio.wav -print -quit)" ]
+done
+printf 'PASS: isolated BlueZ scan, Unix FD/MTU, control, WAV, HUP drain and refusal cases\n'

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Linux CLI 行为测试；允许在程序前传入 qemu 等测试运行器。
+# Linux CLI ��Ϊ���ԣ������ڳ���ǰ���� qemu �Ȳ�����������
 set -eu
 
 if [ "$#" -eq 0 ]; then
@@ -33,16 +33,22 @@ check_status 0 "help" "$@" --help
 grep -q -- '--check' "$output"
 check_status 0 "default help" "$@"
 check_status 0 "version" "$@" --version
-grep -q '0.0.1-m0' "$output"
+grep -q '0.1.0-m1' "$output"
 
-# 错误参数必须失败，不能静默执行或报告成功。
-check_status 2 "unknown option" "$@" --scan
+# �����������ʧ�ܣ����ܾ�Ĭִ�л򱨸�ɹ���
+check_status 2 "unknown option" "$@" --not-an-option
 check_status 2 "conflicting actions" "$@" --version --check
 check_status 2 "empty path" "$@" --check --storage-path=
 check_status 2 "path without check" "$@" --storage-path=.
 check_status 2 "duplicate path" "$@" --check --storage-path=. --storage-path=.
+check_status 2 "invalid device address" "$@" --connect=bad
+check_status 2 "negative seconds" "$@" --scan --seconds=-1
+check_status 2 "zero scan duration" "$@" --scan --seconds=0
+check_status 2 "manual without connect" "$@" --manual
+check_status 2 "record directory without connect" "$@" --record-dir=records
+check_status 2 "duplicate duration" "$@" --scan --seconds=1 --seconds=2
 
-# 路径中的空格和分号必须保持普通参数；环境检查不能创建录音或修改文件。
+# ·���еĿո�ͷֺű��뱣����ͨ������������鲻�ܴ���¼�����޸��ļ���
 storage="$test_dir/space and ; literal"
 mkdir "$storage"
 printf 'keep\n' >"$storage/marker"
