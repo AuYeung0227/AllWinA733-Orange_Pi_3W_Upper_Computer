@@ -7,6 +7,8 @@
 源码基线：102dcf9a383ae57f49c5db0417cf7721e866905e。  
 [GitHub Actions 运行记录](https://github.com/AuYeung0227/AllWinA733-Orange_Pi_3W_Upper_Computer/actions/runs/46674025634)。
 
+main 发布基线：58386bb3c8f7dd7a4bf819c158a8eddf7378ba62。其 [main 分支 Actions](https://github.com/AuYeung0227/AllWinA733-Orange_Pi_3W_Upper_Computer/actions/runs/46674416684) 也已全部通过；本次记录补录仅改文档。
+
 linux-x64、linux-arm64 均为 success；每种架构分别运行普通构建和 ASan/UBSan：
 
 - 17 项 CLI：合法入口、参数冲突、非法地址/时限、已有路径只读、缺失/普通文件路径。
