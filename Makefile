@@ -19,7 +19,7 @@ LDLIBS += $(shell $(PKG_CONFIG) --libs $(PACKAGES)) -pthread
 all: $(TARGET)
 
 dependencies:
-	@$(PKG_CONFIG) --exists $(PACKAGES) || { echo "�밲װ pkg-config libdbus-1-dev libopus-dev"; exit 1; }
+	@$(PKG_CONFIG) --exists $(PACKAGES) || { echo "请安装 pkg-config libdbus-1-dev libopus-dev"; exit 1; }
 
 $(TARGET): $(OBJECTS)
 	$(CC) $(LDFLAGS) $(OBJECTS) $(LDLIBS) -o "$@"

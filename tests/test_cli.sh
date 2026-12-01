@@ -1,5 +1,5 @@
 #!/bin/sh
-# Linux CLI ��Ϊ���ԣ������ڳ���ǰ���� qemu �Ȳ�����������
+# Linux CLI 行为测试；允许在程序前传入 qemu 等测试运行器。
 set -eu
 
 if [ "$#" -eq 0 ]; then
@@ -31,11 +31,14 @@ check_status()
 
 check_status 0 "help" "$@" --help
 grep -q -- '--check' "$output"
+# 用 ASCII 八进制写出期望的 UTF-8，避免测试与源码同时被错误转码。
+help_prefix=$(printf '\347\224\250\346\263\225\357\274\232')
+LC_ALL=C grep -Fq -- "$help_prefix" "$output"
 check_status 0 "default help" "$@"
 check_status 0 "version" "$@" --version
 grep -q '0.1.0-m1' "$output"
 
-# �����������ʧ�ܣ����ܾ�Ĭִ�л򱨸�ɹ���
+# 错误参数必须失败，不能静默执行或报告成功。
 check_status 2 "unknown option" "$@" --not-an-option
 check_status 2 "conflicting actions" "$@" --version --check
 check_status 2 "empty path" "$@" --check --storage-path=
@@ -48,7 +51,7 @@ check_status 2 "manual without connect" "$@" --manual
 check_status 2 "record directory without connect" "$@" --record-dir=records
 check_status 2 "duplicate duration" "$@" --scan --seconds=1 --seconds=2
 
-# ·���еĿո�ͷֺű��뱣����ͨ������������鲻�ܴ���¼�����޸��ļ���
+# 路径中的空格和分号必须保持普通参数；环境检查不能创建录音或修改文件。
 storage="$test_dir/space and ; literal"
 mkdir "$storage"
 printf 'keep\n' >"$storage/marker"

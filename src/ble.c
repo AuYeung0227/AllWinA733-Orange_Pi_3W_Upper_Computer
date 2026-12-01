@@ -1,569 +1,569 @@
-#include <ctype.h> /* ����ַͳһΪ BlueZ ����·���еĴ�д��ʽ�� */
-#include <errno.h> /* socket/close ��ϵͳ���� */
-#include <fcntl.h> /* ����֪ͨ FD �Ĺرռ̳б�־�� */
-#include <stdio.h> /* ��ʾ��Ϻ�ɨ������ */
-#include <string.h> /* �Ƚ� UUID���ӿ����������� */
-#include <sys/socket.h> /* У��֪ͨ socket �����ݰ��߽����͡� */
-#include <unistd.h> /* �ر� AcquireNotify ���صľ���� */
-#include "ble.h" /* ��ǰģ���˽������״̬�빫���ӿڡ� */
-#include "protocol.h" /* �۾� UUID ����Сʵ�� MTU�� */
-#include "recording.h" /* �õ���ʱ�����Ƴ�ʼ���ȴ�ʱ�䡣 */
+#include <ctype.h> /* 将地址统一为 BlueZ 对象路径中的大写形式。 */
+#include <errno.h> /* socket/close 的系统错误。 */
+#include <fcntl.h> /* 设置通知 FD 的关闭继承标志。 */
+#include <stdio.h> /* 显示诊断和扫描结果。 */
+#include <string.h> /* 比较 UUID、接口与属性名。 */
+#include <sys/socket.h> /* 校验通知 socket 的数据包边界类型。 */
+#include <unistd.h> /* 关闭 AcquireNotify 返回的句柄。 */
+#include "ble.h" /* 当前模块的私有连接状态与公开接口。 */
+#include "protocol.h" /* 眼镜 UUID 和最小实际 MTU。 */
+#include "recording.h" /* 用单调时钟限制初始化等待时间。 */
 
-#define BLUEZ "org.bluez" /* ϵͳ��������ı�׼�������� */
-#define ADAPTER "org.bluez.Adapter1" /* ���ֺͿ�����״̬�ӿڡ� */
-#define DEVICE "org.bluez.Device1" /* �豸���Ӻͷ�������ӿڡ� */
-#define SERVICE "org.bluez.GattService1" /* �ѷ��� GATT ����ӿڡ� */
-#define CHARACTERISTIC "org.bluez.GattCharacteristic1" /* GATT ������д�ӿڡ� */
-#define PROPERTIES "org.freedesktop.DBus.Properties" /* ��׼���Զ�ȡ�ӿڡ� */
+#define BLUEZ "org.bluez" /* 系统蓝牙服务的标准总线名。 */
+#define ADAPTER "org.bluez.Adapter1" /* 发现和控制器状态接口。 */
+#define DEVICE "org.bluez.Device1" /* 设备连接和服务解析接口。 */
+#define SERVICE "org.bluez.GattService1" /* 已发现 GATT 服务接口。 */
+#define CHARACTERISTIC "org.bluez.GattCharacteristic1" /* GATT 特征读写接口。 */
+#define PROPERTIES "org.freedesktop.DBus.Properties" /* 标准属性读取接口。 */
 
 static DBusMessage *call(struct ble_link *link, DBusMessage *message)
 {
-    DBusError error; /* ���ߴ�����ͨ�� errno ���͡� */
-    DBusMessage *reply = NULL; /* �ɹ����ɵ��õ��ͷŷ�����Ϣ�� */
+    DBusError error; /* 总线错误不能通过 errno 解释。 */
+    DBusMessage *reply = NULL; /* 成功后由调用点释放返回消息。 */
 
-    if (NULL == message) { /* ��Ϣ�������װʧ�ܲ��ܼ������͡� */
-        fprintf(stderr, "D-Bus ��Ϣ�ڴ治��\n"); /* ������ȷ�ĳ�ʼ��ʧ��ԭ�� */
-        return NULL; /* ��α��ջظ��� */
+    if (NULL == message) { /* 消息分配或组装失败不能继续发送。 */
+        fprintf(stderr, "D-Bus 消息内存不足\n"); /* 给出明确的初始化失败原因。 */
+        return NULL; /* 不伪造空回复。 */
     }
-    dbus_error_init(&error); /* ����Ҫ���ʼ��������� */
-    reply = dbus_connection_send_with_reply_and_block(link->bus, message, 10000, &error); /* ��ʼ��/��Ƶ���Ƶȴ�����Ϊʮ�롣 */
-    dbus_message_unref(message); /* ������Ϣ������Ȩ�ڴ�ͳһ�ͷš� */
-    if (dbus_error_is_set(&error)) { /* ���������������� D-Bus API�� */
-        fprintf(stderr, "BlueZ: %s: %s\n", error.name, error.message); /* ������ʵ���󣬲���Ĭ�л�����ͨ���� */
-        dbus_error_free(&error); /* �ͷŴ������ġ� */
+    dbus_error_init(&error); /* 按库要求初始化错误对象。 */
+    reply = dbus_connection_send_with_reply_and_block(link->bus, message, 10000, &error); /* 初始化/低频控制等待上限为十秒。 */
+    dbus_message_unref(message); /* 请求消息的所有权在此统一释放。 */
+    if (dbus_error_is_set(&error)) { /* 错误名和正文来自 D-Bus API。 */
+        fprintf(stderr, "BlueZ: %s: %s\n", error.name, error.message); /* 报告真实错误，不静默切换控制通道。 */
+        dbus_error_free(&error); /* 释放错误正文。 */
     }
-    return reply; /* NULL ��ʾ����û�гɹ��ظ��� */
+    return reply; /* NULL 表示请求没有成功回复。 */
 }
 
 static DBusMessage *simple_call(struct ble_link *link, const char *path, const char *interface, const char *method)
 {
-    return call(link, dbus_message_new_method_call(BLUEZ, path, interface, method)); /* ֻ���ڵ�ǰ BlueZ ģ����޲��������� */
+    return call(link, dbus_message_new_method_call(BLUEZ, path, interface, method)); /* 只用于当前 BlueZ 模块的无参数方法。 */
 }
 
 static int empty_method(struct ble_link *link, const char *path, const char *interface, const char *method)
 {
-    DBusMessage *reply = simple_call(link, path, interface, method); /* ��ȡ��׼�ղ������ý���� */
+    DBusMessage *reply = simple_call(link, path, interface, method); /* 获取标准空参数调用结果。 */
 
-    if (NULL == reply) /* ��ʱ��Ȩ�޻��豸ʧ�ܾ����ܵ��ɳɹ��� */
-        return -1; /* �ϲ���������� */
-    dbus_message_unref(reply); /* �ͷųɹ��ظ��� */
-    return 0; /* �����ѻظ���ҵ���������ʵ��״̬Ϊ׼�� */
+    if (NULL == reply) /* 超时、权限或设备失败均不能当成成功。 */
+        return -1; /* 上层决定清理。 */
+    dbus_message_unref(reply); /* 释放成功回复。 */
+    return 0; /* 方法已回复，业务完成仍以实际状态为准。 */
 }
 
 static int get_boolean(struct ble_link *link, const char *path, const char *interface, const char *name)
 {
-    DBusMessage *message = NULL, *reply = NULL; /* ��ǰ���ö�ռ������ͻظ��� */
-    DBusMessageIter iter, value; /* ����ͨ�� variant ���ء� */
-    dbus_bool_t enabled = FALSE; /* ȱ����Ч����ֵʱĬ�ϲ����������� */
-    int result = -1; /* ʧ���� false �������֡� */
+    DBusMessage *message = NULL, *reply = NULL; /* 当前调用独占的请求和回复。 */
+    DBusMessageIter iter, value; /* 属性通过 variant 返回。 */
+    dbus_bool_t enabled = FALSE; /* 缺少有效布尔值时默认不满足条件。 */
+    int result = -1; /* 失败与 false 必须区分。 */
 
-    message = dbus_message_new_method_call(BLUEZ, path, PROPERTIES, "Get"); /* ׼����ȡָ���ӿڵ����ԡ� */
-    if (NULL == message) /* ������ NULL ��Ϣ׷�Ӳ����� */
-        return -1; /* ������Դʧ�ܡ� */
-    if (!dbus_message_append_args(message, DBUS_TYPE_STRING, &interface, DBUS_TYPE_STRING, &name, DBUS_TYPE_INVALID)) { /* �� ss ǩ��д��ӿں��������� */
-        dbus_message_unref(message); /* ʧ��ʱ�ͷ���δ���͵���Ϣ�� */
-        return -1; /* �����Ͱ�ز����� */
+    message = dbus_message_new_method_call(BLUEZ, path, PROPERTIES, "Get"); /* 准备读取指定接口的属性。 */
+    if (NULL == message) /* 不能向 NULL 消息追加参数。 */
+        return -1; /* 报告资源失败。 */
+    if (!dbus_message_append_args(message, DBUS_TYPE_STRING, &interface, DBUS_TYPE_STRING, &name, DBUS_TYPE_INVALID)) { /* 按 ss 签名写入接口和属性名。 */
+        dbus_message_unref(message); /* 失败时释放尚未发送的消息。 */
+        return -1; /* 不发送半截参数。 */
     }
-    reply = call(link, message); /* call �ӹ�������ͷš� */
-    if (NULL == reply) /* ���񲻿ɴ�����Զ�ȡʧ�ܡ� */
-        return -1; /* ����ʧ�ܽ���Ϊ false�� */
-    if (dbus_message_has_signature(reply, "v") && dbus_message_iter_init(reply, &iter)) { /* �ظ�������һ�� variant�� */
-        dbus_message_iter_recurse(&iter, &value); /* ����ʵ������ֵ�� */
-        if (DBUS_TYPE_BOOLEAN == dbus_message_iter_get_arg_type(&value)) { /* ������ͺ����д�벼�������� */
-            dbus_message_iter_get_basic(&value, &enabled); /* ȡ�����Կ��ա� */
-            result = enabled ? 1 : 0; /* true �� false �ֱ�ӳ��Ϊ 1 �� 0�� */
+    reply = call(link, message); /* call 接管请求的释放。 */
+    if (NULL == reply) /* 服务不可达或属性读取失败。 */
+        return -1; /* 不把失败解释为 false。 */
+    if (dbus_message_has_signature(reply, "v") && dbus_message_iter_init(reply, &iter)) { /* 回复必须是一个 variant。 */
+        dbus_message_iter_recurse(&iter, &value); /* 进入实际属性值。 */
+        if (DBUS_TYPE_BOOLEAN == dbus_message_iter_get_arg_type(&value)) { /* 检查类型后才能写入布尔变量。 */
+            dbus_message_iter_get_basic(&value, &enabled); /* 取得属性快照。 */
+            result = enabled ? 1 : 0; /* true 与 false 分别映射为 1 和 0。 */
         }
     }
-    dbus_message_unref(reply); /* ���������ý������ͷ���Ϣ�� */
-    return result; /* ��ȡʧ�ܷ��� -1�� */
+    dbus_message_unref(reply); /* 迭代器引用结束后释放消息。 */
+    return result; /* 读取失败返回 -1。 */
 }
 
 static int property(DBusMessageIter interfaces, const char *interface, const char *name, DBusMessageIter *result)
 {
-    DBusMessageIter items, entry, props, item, variant; /* ����ȡ a{sa{sv}}�������ʵ������ڲ��ֶΡ� */
-    const char *key = NULL; /* �ַ���ֻ��ԭ��Ϣ�����ڼ���Ч�� */
+    DBusMessageIter items, entry, props, item, variant; /* 逐层读取 a{sa{sv}}，不访问迭代器内部字段。 */
+    const char *key = NULL; /* 字符串只在原消息持有期间有效。 */
 
-    if (DBUS_TYPE_ARRAY != dbus_message_iter_get_arg_type(&interfaces)) /* ����ӿ��б�����Ϊ���顣 */
-        return 0; /* ���ڴ��������ϵݹ顣 */
-    dbus_message_iter_recurse(&interfaces, &items); /* ����ӿ��ֵ䡣 */
-    while (DBUS_TYPE_DICT_ENTRY == dbus_message_iter_get_arg_type(&items)) { /* ����ӿڲ��ҡ� */
-        dbus_message_iter_recurse(&items, &entry); /* ȡ�ýӿ����������ֵ䡣 */
-        dbus_message_iter_get_basic(&entry, &key); /* GetManagedObjects ǩ�����ɵ��õ���顣 */
-        dbus_message_iter_next(&entry); /* �Ƶ��ýӿڵ��������顣 */
-        if (!strcmp(key, interface)) { /* ֻ��ȡָ���ӿڡ� */
-            dbus_message_iter_recurse(&entry, &props); /* ���������ֵ䡣 */
-            while (DBUS_TYPE_DICT_ENTRY == dbus_message_iter_get_arg_type(&props)) { /* �����������ԡ� */
-                dbus_message_iter_recurse(&props, &item); /* ȡ���������� variant�� */
-                dbus_message_iter_get_basic(&item, &key); /* ��ȡ��ǰ�������� */
-                dbus_message_iter_next(&item); /* �ƶ��� variant�� */
-                if (!strcmp(key, name)) { /* ֻ���ؾ�ȷƥ������ԡ� */
-                    dbus_message_iter_recurse(&item, &variant); /* ȡ�� variant �е���ʵ���͡� */
-                    *result = variant; /* ���ƹ���������ֵ����Ϣ���ɵ��÷����С� */
-                    return 1; /* ��ʾ�ҵ������ԡ� */
+    if (DBUS_TYPE_ARRAY != dbus_message_iter_get_arg_type(&interfaces)) /* 对象接口列表必须为数组。 */
+        return 0; /* 不在错误类型上递归。 */
+    dbus_message_iter_recurse(&interfaces, &items); /* 进入接口字典。 */
+    while (DBUS_TYPE_DICT_ENTRY == dbus_message_iter_get_arg_type(&items)) { /* 逐个接口查找。 */
+        dbus_message_iter_recurse(&items, &entry); /* 取得接口名与属性字典。 */
+        dbus_message_iter_get_basic(&entry, &key); /* GetManagedObjects 签名已由调用点核验。 */
+        dbus_message_iter_next(&entry); /* 移到该接口的属性数组。 */
+        if (!strcmp(key, interface)) { /* 只读取指定接口。 */
+            dbus_message_iter_recurse(&entry, &props); /* 进入属性字典。 */
+            while (DBUS_TYPE_DICT_ENTRY == dbus_message_iter_get_arg_type(&props)) { /* 查找所需属性。 */
+                dbus_message_iter_recurse(&props, &item); /* 取得属性名和 variant。 */
+                dbus_message_iter_get_basic(&item, &key); /* 读取当前属性名。 */
+                dbus_message_iter_next(&item); /* 移动到 variant。 */
+                if (!strcmp(key, name)) { /* 只返回精确匹配的属性。 */
+                    dbus_message_iter_recurse(&item, &variant); /* 取得 variant 中的真实类型。 */
+                    *result = variant; /* 复制公开迭代器值，消息仍由调用方持有。 */
+                    return 1; /* 表示找到了属性。 */
                 }
-                dbus_message_iter_next(&props); /* ������һ���ԡ� */
+                dbus_message_iter_next(&props); /* 处理下一属性。 */
             }
         }
-        dbus_message_iter_next(&items); /* ������һ�ӿڡ� */
+        dbus_message_iter_next(&items); /* 处理下一接口。 */
     }
-    return 0; /* ����δ�ṩ�������ԡ� */
+    return 0; /* 对象未提供所需属性。 */
 }
 
 static const char *string_property(DBusMessageIter interfaces, const char *interface, const char *name)
 {
-    DBusMessageIter value; /* ָ�����Ե�ʵ��ֵ�� */
-    const char *text = NULL; /* ȱ�ٻ����Ͳ���ʱ���� NULL�� */
-    int type; /* �ַ����Ͷ���·�����ɰ� const char * ��ȡ�� */
+    DBusMessageIter value; /* 指向属性的实际值。 */
+    const char *text = NULL; /* 缺少或类型不符时返回 NULL。 */
+    int type; /* 字符串和对象路径均可按 const char * 读取。 */
 
-    if (!property(interfaces, interface, name, &value)) /* ��ȷ������ȷʵ���ڡ� */
-        return NULL; /* ����ȱʧֵ���ɿ��ַ����� */
-    type = dbus_message_iter_get_arg_type(&value); /* ��ȡ���ͱ�ʶ�� */
-    if (DBUS_TYPE_STRING != type && DBUS_TYPE_OBJECT_PATH != type) /* ֻ�����������ı����͡� */
-        return NULL; /* �������� get_basic д�롣 */
-    dbus_message_iter_get_basic(&value, &text); /* ����ԭ��Ϣ�е�ֻ���ı��� */
-    return text; /* ���õ������ͷ�ԭ��Ϣǰʹ�á� */
+    if (!property(interfaces, interface, name, &value)) /* 先确认属性确实存在。 */
+        return NULL; /* 不将缺失值当成空字符串。 */
+    type = dbus_message_iter_get_arg_type(&value); /* 读取类型标识。 */
+    if (DBUS_TYPE_STRING != type && DBUS_TYPE_OBJECT_PATH != type) /* 只接受这两种文本类型。 */
+        return NULL; /* 避免错误的 get_basic 写入。 */
+    dbus_message_iter_get_basic(&value, &text); /* 返回原消息中的只读文本。 */
+    return text; /* 调用点须在释放原消息前使用。 */
 }
 
 static DBusMessage *objects(struct ble_link *link, DBusMessageIter *items)
 {
-    DBusMessage *reply = simple_call(link, "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects"); /* ��ȡ�������豸���ա� */
-    DBusMessageIter root; /* �ظ����������顣 */
+    DBusMessage *reply = simple_call(link, "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects"); /* 获取服务与设备快照。 */
+    DBusMessageIter root; /* 回复最外层的数组。 */
 
-    if (NULL == reply) /* ���ߵ���ʧ�ܡ� */
-        return NULL; /* ���÷����ü��������� */
-    if (!dbus_message_has_signature(reply, "a{oa{sa{sv}}}") || !dbus_message_iter_init(reply, &root)) { /* ����ǩ�������ڲ�������֤�� */
-        fprintf(stderr, "GetManagedObjects �ظ�ǩ��������\n"); /* ���²�δ֪���֡� */
-        dbus_message_unref(reply); /* �ͷŴ���ظ��� */
-        return NULL; /* ����������Ϊ��ȷ���� */
+    if (NULL == reply) /* 总线调用失败。 */
+        return NULL; /* 调用方不得继续遍历。 */
+    if (!dbus_message_has_signature(reply, "a{oa{sa{sv}}}") || !dbus_message_iter_init(reply, &root)) { /* 整体签名先于内部解析验证。 */
+        fprintf(stderr, "GetManagedObjects 回复签名不兼容\n"); /* 不猜测未知布局。 */
+        dbus_message_unref(reply); /* 释放错误回复。 */
+        return NULL; /* 将不兼容作为明确错误。 */
     }
-    dbus_message_iter_recurse(&root, items); /* ��������ֵ䡣 */
-    return reply; /* ���÷�������Ϻ��ͷš� */
+    dbus_message_iter_recurse(&root, items); /* 进入对象字典。 */
+    return reply; /* 调用方遍历完毕后释放。 */
 }
 
 static const char *object_fields(DBusMessageIter item, DBusMessageIter *interfaces)
 {
-    DBusMessageIter fields; /* ��ǰ�ֵ����еĶ���·���ͽӿ����顣 */
-    const char *path = NULL; /* ·���ı���ԭ��Ϣ���С� */
+    DBusMessageIter fields; /* 当前字典项中的对象路径和接口数组。 */
+    const char *path = NULL; /* 路径文本归原消息所有。 */
 
-    dbus_message_iter_recurse(&item, &fields); /* ǩ���Ѿ���֤���Ƕ����ֵ�� */
-    dbus_message_iter_get_basic(&fields, &path); /* ��ȡ����·���� */
-    dbus_message_iter_next(&fields); /* �Ƶ��ӿ��ֵ����顣 */
-    *interfaces = fields; /* ��ֻ����ͼ�����������Խ����� */
-    return path; /* ��Ϣ�ͷ�ǰ·����Ч�� */
+    dbus_message_iter_recurse(&item, &fields); /* 签名已经保证这是对象字典项。 */
+    dbus_message_iter_get_basic(&fields, &path); /* 读取对象路径。 */
+    dbus_message_iter_next(&fields); /* 移到接口字典数组。 */
+    *interfaces = fields; /* 将只读视图交给本轮属性解析。 */
+    return path; /* 消息释放前路径有效。 */
 }
 
 static int device_known(struct ble_link *link)
 {
-    DBusMessageIter items, interfaces; /* ����ͽӿڱ���λ�á� */
-    DBusMessage *reply = objects(link, &items); /* ��ȡ��ǰ�����е�Ŀ���豸�� */
-    const char *path; /* ��ǰ����·���� */
-    int found = 0; /* ��������ʧ�ܽ���Ϊ�Ѿ����֡� */
+    DBusMessageIter items, interfaces; /* 对象和接口遍历位置。 */
+    DBusMessage *reply = objects(link, &items); /* 获取当前缓存中的目标设备。 */
+    const char *path; /* 当前对象路径。 */
+    int found = 0; /* 不把总线失败解释为已经发现。 */
 
-    if (NULL == reply) /* �޷���ȡ�豸�б��� */
-        return -1; /* �����ӳ�ʼ����ֹ�� */
-    while (DBUS_TYPE_DICT_ENTRY == dbus_message_iter_get_arg_type(&items)) { /* �������� */
-        path = object_fields(items, &interfaces); /* ��ȡ���ֵ�·���ͽӿڡ� */
-        if (!strcmp(path, link->device) && NULL != string_property(interfaces, DEVICE, "Address")) /* ��ȷƥ��ָ���������ϵ��豸���� */
-            found = 1; /* ����ͬ���豸�����ӡ� */
-        dbus_message_iter_next(&items); /* �ƶ�����һ���� */
+    if (NULL == reply) /* 无法获取设备列表。 */
+        return -1; /* 由连接初始化终止。 */
+    while (DBUS_TYPE_DICT_ENTRY == dbus_message_iter_get_arg_type(&items)) { /* 遍历对象。 */
+        path = object_fields(items, &interfaces); /* 获取本轮的路径和接口。 */
+        if (!strcmp(path, link->device) && NULL != string_property(interfaces, DEVICE, "Address")) /* 精确匹配指定控制器上的设备对象。 */
+            found = 1; /* 不因同名设备误连接。 */
+        dbus_message_iter_next(&items); /* 移动到下一对象。 */
     }
-    dbus_message_unref(reply); /* ���н����ı���ȡ������ */
-    return found; /* ����Ŀ���Ƿ���ڡ� */
+    dbus_message_unref(reply); /* 所有借用文本读取结束。 */
+    return found; /* 返回目标是否存在。 */
 }
 
 static int start_discovery(struct ble_link *link)
 {
-    DBusMessage *message = NULL, *reply = NULL; /* ���ֹ�������������ظ��� */
-    DBusMessageIter root, dict, entry, variant; /* ���� Transport=le �� a{sv}�� */
-    const char *key = "Transport", *value = "le"; /* ֻ���� BLE������������������ѯ�� */
-    int ok; /* �ۼ���Ϣ�������� */
+    DBusMessage *message = NULL, *reply = NULL; /* 发现过滤器的请求与回复。 */
+    DBusMessageIter root, dict, entry, variant; /* 构造 Transport=le 的 a{sv}。 */
+    const char *key = "Transport", *value = "le"; /* 只发现 BLE，不启动经典蓝牙查询。 */
+    int ok; /* 累计消息构造结果。 */
 
-    message = dbus_message_new_method_call(BLUEZ, link->adapter, ADAPTER, "SetDiscoveryFilter"); /* Ϊ���ͻ������÷��������� */
-    if (NULL == message) /* �����Ϣ���䡣 */
-        return -1; /* ������׷�Ӳ����� */
-    dbus_message_iter_init_append(message, &root); /* ��ʼ������д��λ�á� */
-    ok = dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "{sv}", &dict); /* �����������ֵ䡣 */
-    ok = ok && dbus_message_iter_open_container(&dict, DBUS_TYPE_DICT_ENTRY, NULL, &entry); /* ���� Transport � */
-    ok = ok && dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &key); /* д���������� */
-    ok = ok && dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "s", &variant); /* д���ַ��� variant�� */
-    ok = ok && dbus_message_iter_append_basic(&variant, DBUS_TYPE_STRING, &value); /* ѡ�� LE ���䡣 */
-    ok = ok && dbus_message_iter_close_container(&entry, &variant); /* ��������ֵ�� */
-    ok = ok && dbus_message_iter_close_container(&dict, &entry); /* �����ֵ�� */
-    ok = ok && dbus_message_iter_close_container(&root, &dict); /* �����������ֵ䡣 */
-    if (!ok) { /* �ڴ治�㲻�ܷ��Ͱ빹����Ϣ�� */
-        dbus_message_unref(message); /* �ͷ������Ѹ��Ӳ����� */
-        return -1; /* �����ʼ��ʧ�ܡ� */
+    message = dbus_message_new_method_call(BLUEZ, link->adapter, ADAPTER, "SetDiscoveryFilter"); /* 为本客户端设置发现条件。 */
+    if (NULL == message) /* 检查消息分配。 */
+        return -1; /* 不继续追加参数。 */
+    dbus_message_iter_init_append(message, &root); /* 初始化参数写入位置。 */
+    ok = dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "{sv}", &dict); /* 创建过滤器字典。 */
+    ok = ok && dbus_message_iter_open_container(&dict, DBUS_TYPE_DICT_ENTRY, NULL, &entry); /* 创建 Transport 项。 */
+    ok = ok && dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &key); /* 写入属性名。 */
+    ok = ok && dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "s", &variant); /* 写入字符串 variant。 */
+    ok = ok && dbus_message_iter_append_basic(&variant, DBUS_TYPE_STRING, &value); /* 选择 LE 传输。 */
+    ok = ok && dbus_message_iter_close_container(&entry, &variant); /* 结束属性值。 */
+    ok = ok && dbus_message_iter_close_container(&dict, &entry); /* 结束字典项。 */
+    ok = ok && dbus_message_iter_close_container(&root, &dict); /* 结束过滤器字典。 */
+    if (!ok) { /* 内存不足不能发送半构造消息。 */
+        dbus_message_unref(message); /* 释放请求及已附加参数。 */
+        return -1; /* 报告初始化失败。 */
     }
-    reply = call(link, message); /* �� BlueZ Ӧ�ù������� */
-    if (NULL == reply) /* ����������֧�ֻ�Ȩ��ʧ�ܡ� */
-        return -1; /* ����Ĭ�ı䷢�����͡� */
-    dbus_message_unref(reply); /* ���չ������ظ��� */
-    if (0 > empty_method(link, link->adapter, ADAPTER, "StartDiscovery")) /* ��ȡ�����̵ķ��ֻỰ�� */
-        return -1; /* û�лỰ�Ͳ�ִ�� StopDiscovery�� */
-    link->discovering = 1; /* ֻ��¼�Լ���ȡ�õķ�����Դ�� */
-    return 0; /* ɨ���Ѿ������� */
+    reply = call(link, message); /* 让 BlueZ 应用过滤器。 */
+    if (NULL == reply) /* 过滤器不受支持或权限失败。 */
+        return -1; /* 不静默改变发现类型。 */
+    dbus_message_unref(reply); /* 回收过滤器回复。 */
+    if (0 > empty_method(link, link->adapter, ADAPTER, "StartDiscovery")) /* 获取本进程的发现会话。 */
+        return -1; /* 没有会话就不执行 StopDiscovery。 */
+    link->discovering = 1; /* 只记录自己已取得的发现资源。 */
+    return 0; /* 扫描已经启动。 */
 }
 
 static void stop_discovery(struct ble_link *link)
 {
-    if (link->discovering) { /* ���ͷ��Լ��ķ��ֻỰ�� */
-        empty_method(link, link->adapter, ADAPTER, "StopDiscovery"); /* ʧ�ܻ���ʾ��ʵ���ߴ��� */
-        link->discovering = 0; /* ���߹ر�Ҳ����ջỰ�����ظ��ͷš� */
+    if (link->discovering) { /* 仅释放自己的发现会话。 */
+        empty_method(link, link->adapter, ADAPTER, "StopDiscovery"); /* 失败会显示真实总线错误。 */
+        link->discovering = 0; /* 总线关闭也会回收会话，不重复释放。 */
     }
 }
 
 static int compatible(DBusMessageIter interfaces)
 {
-    DBusMessageIter value, items; /* �豸����е� UUID ���顣 */
-    const char *uuid, *name; /* ֻ��ȡԭ�ظ��е��ı��� */
+    DBusMessageIter value, items; /* 设备广告中的 UUID 数组。 */
+    const char *uuid, *name; /* 只读取原回复中的文本。 */
 
-    name = string_property(interfaces, DEVICE, "Name"); /* �������ڼ��ݵ�ǰ�̼��㲥�� */
-    if (NULL != name && !strcmp(name, "OMI Glass")) /* ������ɨ��չʾ������Ϊ�����������ݡ� */
-        return 1; /* �����������ϸ�������� codec�� */
-    if (!property(interfaces, DEVICE, "UUIDs", &value) || DBUS_TYPE_ARRAY != dbus_message_iter_get_arg_type(&value)) /* û�� UUID �б�ʱ���ܰ�����ƥ�䡣 */
-        return 0; /* ����ʾ�޹��豸�� */
-    dbus_message_iter_recurse(&value, &items); /* ���� UUID �ַ������顣 */
-    while (DBUS_TYPE_STRING == dbus_message_iter_get_arg_type(&items)) { /* ��һ�ȽϷ��� */
-        dbus_message_iter_get_basic(&items, &uuid); /* ��ȡ��ǰ UUID�� */
-        if (!strcmp(uuid, GLASS_SERVICE)) /* ��������֪�۾����� */
-            return 1; /* ������ʾ��ɨ���ѡ�� */
-        dbus_message_iter_next(&items); /* �鿴��һ UUID�� */
+    name = string_property(interfaces, DEVICE, "Name"); /* 名称用于兼容当前固件广播。 */
+    if (NULL != name && !strcmp(name, "OMI Glass")) /* 仅用于扫描展示，不作为最终连接身份。 */
+        return 1; /* 后续连接仍严格检查服务与 codec。 */
+    if (!property(interfaces, DEVICE, "UUIDs", &value) || DBUS_TYPE_ARRAY != dbus_message_iter_get_arg_type(&value)) /* 没有 UUID 列表时不能按服务匹配。 */
+        return 0; /* 不显示无关设备。 */
+    dbus_message_iter_recurse(&value, &items); /* 进入 UUID 字符串数组。 */
+    while (DBUS_TYPE_STRING == dbus_message_iter_get_arg_type(&items)) { /* 逐一比较服务。 */
+        dbus_message_iter_get_basic(&items, &uuid); /* 读取当前 UUID。 */
+        if (!strcmp(uuid, GLASS_SERVICE)) /* 必须是已知眼镜服务。 */
+            return 1; /* 允许显示该扫描候选。 */
+        dbus_message_iter_next(&items); /* 查看下一 UUID。 */
     }
-    return 0; /* û�м��ݵĹ����Ϣ�� */
+    return 0; /* 没有兼容的广告信息。 */
 }
 
 int ble_open(struct ble_link *link, const char *adapter)
 {
-    DBusError error; /* ϵͳ�������Ӵ��� */
-    int length; /* ����·����ʽ������� */
-    size_t i; /* ��� hci ��������֡� */
+    DBusError error; /* 系统总线连接错误。 */
+    int length; /* 对象路径格式化结果。 */
+    size_t i; /* 检查 hci 后面的数字。 */
 
-    memset(link, 0, sizeof(*link)); /* ֻ�ڴ�������ǰ��ʼ��һ��״̬�� */
-    link->notify_fd = -1; /* FD 0 Ҳ������Ч��δȡ��ʱ����Ϊ -1�� */
-    if (strncmp(adapter, "hci", 3) || '\0' == adapter[3]) /* ���ƿ���������Ϊ hci �����֡� */
-        return -1; /* ���������ַ�������ɶ���·���� */
-    for (i = 3; '\0' != adapter[i]; i++) /* ����ʣ���ַ��� */
-        if (!isdigit((unsigned char)adapter[i])) /* ������б�ܵ�·���ַ��� */
-            return -1; /* ����������Ҫ������ǰ������ */
-    length = snprintf(link->adapter, sizeof(link->adapter), "/org/bluez/%s", adapter); /* �����û�ѡ��λ HCI�� */
-    if (0 > length || sizeof(link->adapter) <= (size_t)length) /* ���·�������� */
-        return -1; /* ��ʹ�ýض�·���� */
-    dbus_error_init(&error); /* ��ʼ������ṹ�� */
-    link->bus = dbus_bus_get_private(DBUS_BUS_SYSTEM, &error); /* ���̶߳�ռϵͳ�������ӡ� */
-    if (NULL == link->bus) { /* ϵͳ�����Ȩ�޲����á� */
-        fprintf(stderr, "D-Bus: %s\n", dbus_error_is_set(&error) ? error.message : "connection failed"); /* ʹ�ÿ�������ݡ� */
-        dbus_error_free(&error); /* ����δ����ʱ free Ҳ��ȫ�� */
-        return -1; /* ����װ�����Ѿ����� */
+    memset(link, 0, sizeof(*link)); /* 只在创建连接前初始化一次状态。 */
+    link->notify_fd = -1; /* FD 0 也可能有效，未取得时必须为 -1。 */
+    if (strncmp(adapter, "hci", 3) || '\0' == adapter[3]) /* 限制控制器参数为 hci 加数字。 */
+        return -1; /* 不将任意字符串构造成对象路径。 */
+    for (i = 3; '\0' != adapter[i]; i++) /* 核验剩余字符。 */
+        if (!isdigit((unsigned char)adapter[i])) /* 不接受斜杠等路径字符。 */
+            return -1; /* 参数错误需要在连接前处理。 */
+    length = snprintf(link->adapter, sizeof(link->adapter), "/org/bluez/%s", adapter); /* 根据用户选择定位 HCI。 */
+    if (0 > length || sizeof(link->adapter) <= (size_t)length) /* 检查路径容量。 */
+        return -1; /* 不使用截断路径。 */
+    dbus_error_init(&error); /* 初始化错误结构。 */
+    link->bus = dbus_bus_get_private(DBUS_BUS_SYSTEM, &error); /* 本线程独占系统总线连接。 */
+    if (NULL == link->bus) { /* 系统服务或权限不可用。 */
+        fprintf(stderr, "D-Bus: %s\n", dbus_error_is_set(&error) ? error.message : "connection failed"); /* 使用库错误内容。 */
+        dbus_error_free(&error); /* 错误未设置时 free 也安全。 */
+        return -1; /* 不假装蓝牙已就绪。 */
     }
-    dbus_connection_set_exit_on_disconnect(link->bus, FALSE); /* ���߶Ͽ��ɳ�����������ֱ����ֹ���̡� */
-    if (1 != get_boolean(link, link->adapter, ADAPTER, "Powered")) { /* �����ȡ����ʵ�Ŀ���״̬�� */
-        fprintf(stderr, "�����������û�δ���������� bluetoothctl show / power on\n"); /* ���Զ��ı���Ի�ϵͳ��ȫ���á� */
-        return -1; /* ������ͳһ�ر��Ѵ����ߡ� */
+    dbus_connection_set_exit_on_disconnect(link->bus, FALSE); /* 总线断开由程序清理，不直接终止进程。 */
+    if (1 != get_boolean(link, link->adapter, ADAPTER, "Powered")) { /* 必须读取到真实的开启状态。 */
+        fprintf(stderr, "控制器不可用或未开启；请检查 bluetoothctl show / power on\n"); /* 不自动改变配对或系统安全设置。 */
+        return -1; /* 调用者统一关闭已打开总线。 */
     }
-    return 0; /* ����ʾ�����������߳�ʼ���ɹ��� */
+    return 0; /* 仅表示控制器和总线初始化成功。 */
 }
 
 int ble_scan(struct ble_link *link, unsigned int seconds, const volatile sig_atomic_t *stop)
 {
-    DBusMessageIter items, interfaces; /* ɨ����������������ա� */
-    DBusMessage *reply = NULL; /* ���й��������ı��� */
-    const char *address, *name, *adapter; /* �����豸���ԡ� */
-    int64_t deadline = recording_clock_ms(0) + (int64_t)seconds * 1000; /* ���õ���ʱ����ʱ�� */
-    unsigned int count = 0; /* ʵ��չʾ�ļ��ݺ�ѡ���� */
+    DBusMessageIter items, interfaces; /* 扫描结束后遍历对象快照。 */
+    DBusMessage *reply = NULL; /* 持有广告和名称文本。 */
+    const char *address, *name, *adapter; /* 本轮设备属性。 */
+    int64_t deadline = recording_clock_ms(0) + (int64_t)seconds * 1000; /* 采用单调时间限时。 */
+    unsigned int count = 0; /* 实际展示的兼容候选数。 */
 
-    if (0 > start_discovery(link)) /* ���𱾿ͻ��˵� LE ���֡� */
-        return -1; /* ����ʧ�ܺ�չʾ�ɳɹ�ɨ�衣 */
-    printf("ɨ�� BLE �۾���� %u �롭��\n", seconds); /* ͨ�� SSH ��ʾ��ǰ�׶Ρ� */
-    while (!*stop && recording_clock_ms(0) < deadline) /* �źſ�����ǰ����ɨ�衣 */
-        if (!dbus_connection_read_write_dispatch(link->bus, 200)) /* ʹ������ I/O �ȴ�������ת�� */
-            break; /* ����ʧЧʱ�뿪�ȴ��� */
-    stop_discovery(link); /* չʾ���ǰ�ͷ��Լ��ķ��ֻỰ�� */
-    reply = objects(link, &items); /* ��ȡɨ��ͻ����γɵ����տ��ա� */
-    if (NULL == reply) /* ��ȡʧ�ܲ��ܼ��������� */
-        return -1; /* �������б���ʧ�ܡ� */
-    while (DBUS_TYPE_DICT_ENTRY == dbus_message_iter_get_arg_type(&items)) { /* ÿ���豸���չʾһ�Ρ� */
-        object_fields(items, &interfaces); /* ��ȡ�ö���Ľӿ��б��� */
-        adapter = string_property(interfaces, DEVICE, "Adapter"); /* �������ʱ�޶���Դ�� */
-        address = string_property(interfaces, DEVICE, "Address"); /* �û��ݴ���ȷѡ��Ŀ�ꡣ */
-        name = string_property(interfaces, DEVICE, "Name"); /* �豸���ƿ��ܲ����ڡ� */
-        if (NULL != adapter && !strcmp(adapter, link->adapter) && NULL != address && compatible(interfaces)) { /* ֻ��ʾ��ǰ�������ļ��ݺ�ѡ�� */
-            printf("%s  %s\n", address, NULL == name ? "(unnamed)" : name); /* ��ַֻ�ڱ����ն���ʾ�����Զ��ϴ��� */
-            count++; /* �ۼ���չʾ�豸�� */
+    if (0 > start_discovery(link)) /* 发起本客户端的 LE 发现。 */
+        return -1; /* 不在失败后展示成成功扫描。 */
+    printf("扫描 BLE 眼镜，最长 %u 秒……\n", seconds); /* 通过 SSH 提示当前阶段。 */
+    while (!*stop && recording_clock_ms(0) < deadline) /* 信号可以提前结束扫描。 */
+        if (!dbus_connection_read_write_dispatch(link->bus, 200)) /* 使用总线 I/O 等待，不空转。 */
+            break; /* 总线失效时离开等待。 */
+    stop_discovery(link); /* 展示结果前释放自己的发现会话。 */
+    reply = objects(link, &items); /* 获取扫描和缓存形成的最终快照。 */
+    if (NULL == reply) /* 获取失败不能继续遍历。 */
+        return -1; /* 向命令行报告失败。 */
+    while (DBUS_TYPE_DICT_ENTRY == dbus_message_iter_get_arg_type(&items)) { /* 每个设备最多展示一次。 */
+        object_fields(items, &interfaces); /* 读取该对象的接口列表。 */
+        adapter = string_property(interfaces, DEVICE, "Adapter"); /* 多控制器时限定来源。 */
+        address = string_property(interfaces, DEVICE, "Address"); /* 用户据此明确选择目标。 */
+        name = string_property(interfaces, DEVICE, "Name"); /* 设备名称可能不存在。 */
+        if (NULL != adapter && !strcmp(adapter, link->adapter) && NULL != address && compatible(interfaces)) { /* 只显示当前控制器的兼容候选。 */
+            printf("%s  %s\n", address, NULL == name ? "(unnamed)" : name); /* 地址只在本地终端显示，不自动上传。 */
+            count++; /* 累计已展示设备。 */
         }
-        dbus_message_iter_next(&items); /* ������һ���� */
+        dbus_message_iter_next(&items); /* 处理下一对象。 */
     }
-    dbus_message_unref(reply); /* ɨ�����Բ���ʹ�ú��ͷš� */
-    printf("���ݺ�ѡ��%u������ BlueZ ���棬����ʱ�������º��顣\n", count); /* ���ѻ�������������֤���� */
-    return 0; /* ɨ��������ɣ��������Ѿ����ӡ� */
+    dbus_message_unref(reply); /* 扫描属性不再使用后释放。 */
+    printf("兼容候选：%u；包含 BlueZ 缓存，连接时还会重新核验。\n", count); /* 不把缓存结果当成在线证明。 */
+    return 0; /* 扫描流程完成，不代表已经连接。 */
 }
 
 static int find_characteristics(struct ble_link *link)
 {
-    DBusMessageIter items, interfaces, saved; /* ���α���ͬһ������ա� */
-    DBusMessage *reply = objects(link, &items); /* ������������Ѿ�������Ŀ���豸�� */
-    const char *path, *uuid, *parent; /* ��ǰ����/�������ԡ� */
-    char service[512] = {0}; /* ��¼��ȷ��Ŀ�����·���� */
-    unsigned int services = 0, audio = 0, codec = 0, control = 0; /* �ܾ��ظ� UUID ���µ����塣 */
+    DBusMessageIter items, interfaces, saved; /* 两次遍历同一对象快照。 */
+    DBusMessage *reply = objects(link, &items); /* 服务必须来自已经解析的目标设备。 */
+    const char *path, *uuid, *parent; /* 当前服务/特征属性。 */
+    char service[512] = {0}; /* 记录精确的目标服务路径。 */
+    unsigned int services = 0, audio = 0, codec = 0, control = 0; /* 拒绝重复 UUID 导致的歧义。 */
 
-    if (NULL == reply) /* ���ߵ���ʧ�ܡ� */
-        return -1; /* ���������ӳ�ʼ���� */
-    saved = items; /* ��������λ�ã����ڶ��α����� */
-    while (DBUS_TYPE_DICT_ENTRY == dbus_message_iter_get_arg_type(&items)) { /* ��һ�ζ�λĿ����� */
-        path = object_fields(items, &interfaces); /* ��ǰ����·����ӿڡ� */
-        uuid = string_property(interfaces, SERVICE, "UUID"); /* ֻ�з��������ṩ��Ӧ���ԡ� */
-        parent = string_property(interfaces, SERVICE, "Device"); /* �����������ָ���豸�� */
-        if (NULL != uuid && NULL != parent && !strcmp(uuid, GLASS_SERVICE) && !strcmp(parent, link->device)) { /* ��ȷƥ��������ݡ� */
-            if (sizeof(service) <= strlen(path)) /* ����·�����ضϡ� */
-                goto fail; /* �����ݶ�����Ҫ��ȷʧ�ܡ� */
-            strcpy(service, path); /* ���Ⱥ���󱣴���Ϣ����Ҫʹ�õ�·���� */
-            services++; /* ���ͬ������������ѡ�� */
+    if (NULL == reply) /* 总线调用失败。 */
+        return -1; /* 不继续连接初始化。 */
+    saved = items; /* 保存首项位置，供第二次遍历。 */
+    while (DBUS_TYPE_DICT_ENTRY == dbus_message_iter_get_arg_type(&items)) { /* 第一次定位目标服务。 */
+        path = object_fields(items, &interfaces); /* 当前对象路径与接口。 */
+        uuid = string_property(interfaces, SERVICE, "UUID"); /* 只有服务对象才提供对应属性。 */
+        parent = string_property(interfaces, SERVICE, "Device"); /* 服务必须属于指定设备。 */
+        if (NULL != uuid && NULL != parent && !strcmp(uuid, GLASS_SERVICE) && !strcmp(parent, link->device)) { /* 精确匹配服务身份。 */
+            if (sizeof(service) <= strlen(path)) /* 避免路径被截断。 */
+                goto fail; /* 不兼容对象需要明确失败。 */
+            strcpy(service, path); /* 长度核验后保存消息外需要使用的路径。 */
+            services++; /* 多个同名服务不能任意选择。 */
         }
-        dbus_message_iter_next(&items); /* �鿴��һ���� */
+        dbus_message_iter_next(&items); /* 查看下一对象。 */
     }
-    if (1 != services) /* �����ҵ�Ψһ�۾����� */
-        goto fail; /* ȱ�ٻ��ظ���������ܶ��ġ� */
-    items = saved; /* ���������²��Ҹ÷���������� */
-    while (DBUS_TYPE_DICT_ENTRY == dbus_message_iter_get_arg_type(&items)) { /* �ڶ���ƥ�������̶������� */
-        path = object_fields(items, &interfaces); /* ȡ�õ�ǰ�����ֶΡ� */
-        uuid = string_property(interfaces, CHARACTERISTIC, "UUID"); /* ��ǰ������Э�� UUID�� */
-        parent = string_property(interfaces, CHARACTERISTIC, "Service"); /* ��ȷ���������� */
-        if (NULL != uuid && NULL != parent && !strcmp(parent, service)) { /* ���������������е�ͬ�������� */
-            if (sizeof(link->audio) <= strlen(path)) /* ����·������������ͬ�� */
-                goto fail; /* ��ֹ�ض϶���·���� */
-            if (!strcmp(uuid, GLASS_AUDIO)) { /* ʶ����Ƶ֪ͨ�� */
-                strcpy(link->audio, path); /* ������У��·���� */
-                audio++; /* ͳ��Ψһ�ԡ� */
-            } else if (!strcmp(uuid, GLASS_CODEC)) { /* ʶ������ȡ�ӿڡ� */
-                strcpy(link->codec, path); /* ������У��·���� */
-                codec++; /* ͳ��Ψһ�ԡ� */
-            } else if (!strcmp(uuid, GLASS_CONTROL)) { /* ʶ�����д��ӿڡ� */
-                strcpy(link->control, path); /* ������У��·���� */
-                control++; /* ͳ��Ψһ�ԡ� */
+    if (1 != services) /* 必须找到唯一眼镜服务。 */
+        goto fail; /* 缺少或重复服务均不能订阅。 */
+    items = saved; /* 从首项重新查找该服务的特征。 */
+    while (DBUS_TYPE_DICT_ENTRY == dbus_message_iter_get_arg_type(&items)) { /* 第二次匹配三个固定特征。 */
+        path = object_fields(items, &interfaces); /* 取得当前对象字段。 */
+        uuid = string_property(interfaces, CHARACTERISTIC, "UUID"); /* 当前特征的协议 UUID。 */
+        parent = string_property(interfaces, CHARACTERISTIC, "Service"); /* 明确特征归属。 */
+        if (NULL != uuid && NULL != parent && !strcmp(parent, service)) { /* 不接受其他服务中的同名特征。 */
+            if (sizeof(link->audio) <= strlen(path)) /* 三个路径数组容量相同。 */
+                goto fail; /* 防止截断对象路径。 */
+            if (!strcmp(uuid, GLASS_AUDIO)) { /* 识别音频通知。 */
+                strcpy(link->audio, path); /* 保存已校验路径。 */
+                audio++; /* 统计唯一性。 */
+            } else if (!strcmp(uuid, GLASS_CODEC)) { /* 识别编码读取接口。 */
+                strcpy(link->codec, path); /* 保存已校验路径。 */
+                codec++; /* 统计唯一性。 */
+            } else if (!strcmp(uuid, GLASS_CONTROL)) { /* 识别控制写入接口。 */
+                strcpy(link->control, path); /* 保存已校验路径。 */
+                control++; /* 统计唯一性。 */
             }
         }
-        dbus_message_iter_next(&items); /* ������������������ */
+        dbus_message_iter_next(&items); /* 继续查找其他特征。 */
     }
-    dbus_message_unref(reply); /* ����·�����Ѹ��ơ� */
-    return 1 == audio && 1 == codec && 1 == control ? 0 : -1; /* ���߱��������һ�Ρ� */
+    dbus_message_unref(reply); /* 所需路径均已复制。 */
+    return 1 == audio && 1 == codec && 1 == control ? 0 : -1; /* 三者必须各出现一次。 */
 fail:
-    fprintf(stderr, "�۾�����/����ȱʧ���ظ���·������\n"); /* ����δ֪Э��������ա� */
-    dbus_message_unref(reply); /* ʧ��Ҳ�ͷŶ�����ա� */
-    return -1; /* �����󽻸����������� */
+    fprintf(stderr, "眼镜服务/特征缺失、重复或路径过长\n"); /* 不用未知协议继续接收。 */
+    dbus_message_unref(reply); /* 失败也释放对象快照。 */
+    return -1; /* 将错误交给连接清理。 */
 }
 
 static DBusMessage *dictionary_method(struct ble_link *link, const char *path, const char *method)
 {
-    DBusMessage *message = dbus_message_new_method_call(BLUEZ, path, CHARACTERISTIC, method); /* ����ֻ����ѡ���ֵ�ķ����� */
-    DBusMessageIter root, options; /* ReadValue/AcquireNotify ����Ҫ a{sv}�� */
+    DBusMessage *message = dbus_message_new_method_call(BLUEZ, path, CHARACTERISTIC, method); /* 构造只含空选项字典的方法。 */
+    DBusMessageIter root, options; /* ReadValue/AcquireNotify 都需要 a{sv}。 */
 
-    if (NULL == message) /* �����䡣 */
-        return NULL; /* ���Կ�������������� */
-    dbus_message_iter_init_append(message, &root); /* �ӵ�һ��������ʼд�롣 */
+    if (NULL == message) /* 检查分配。 */
+        return NULL; /* 不对空请求继续操作。 */
+    dbus_message_iter_init_append(message, &root); /* 从第一个参数开始写入。 */
     if (!dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "{sv}", &options) ||
-        !dbus_message_iter_close_container(&root, &options)) { /* ����Ϸ����ֵ䣬��α�� server-only MTU�� */
-        dbus_message_unref(message); /* ���չ���ʧ�ܵ����� */
-        return NULL; /* ��ʽ����ʧ�ܡ� */
+        !dbus_message_iter_close_container(&root, &options)) { /* 传入合法空字典，不伪造 server-only MTU。 */
+        dbus_message_unref(message); /* 回收构造失败的请求。 */
+        return NULL; /* 显式报告失败。 */
     }
-    return call(link, message); /* call �ӹ����󣬵��õ���лظ��� */
+    return call(link, message); /* call 接管请求，调用点持有回复。 */
 }
 
 static int acquire_audio(struct ble_link *link)
 {
-    DBusMessage *reply = NULL; /* �ȶ�ȡ���룬��ȡ��֪ͨ FD�� */
-    DBusMessageIter root, bytes; /* ����ظ�Ϊ ay�� */
-    DBusError error; /* ���� FD/MTU ����ֵ�Ŀ���� */
-    unsigned char *codec = NULL; /* ָ����Ϣӵ�е�һ�ֽ����顣 */
-    int count = 0, type = 0; /* ���볤�Ⱥ�ʵ�� socket ���͡� */
-    socklen_t type_size = sizeof(type); /* getsockopt ������/������ȡ� */
-    dbus_uint16_t mtu = 0; /* ֻ���� BlueZ ����ֵ�� */
-    int fd = -1; /* �ӻظ�����ȡ�Ķ����������� */
+    DBusMessage *reply = NULL; /* 先读取编码，再取得通知 FD。 */
+    DBusMessageIter root, bytes; /* 编码回复为 ay。 */
+    DBusError error; /* 解析 FD/MTU 返回值的库错误。 */
+    unsigned char *codec = NULL; /* 指向消息拥有的一字节数组。 */
+    int count = 0, type = 0; /* 编码长度和实际 socket 类型。 */
+    socklen_t type_size = sizeof(type); /* getsockopt 的输入/输出长度。 */
+    dbus_uint16_t mtu = 0; /* 只采用 BlueZ 返回值。 */
+    int fd = -1; /* 从回复中提取的独立描述符。 */
 
-    reply = dictionary_method(link, link->codec, "ReadValue"); /* ��ȡ�۾���ʵ codec�� */
-    if (NULL == reply) /* ��ȡʧ�ܲ��ܼ����� 21�� */
-        return -1; /* ��ֹ��ʼ���� */
-    if (!dbus_message_has_signature(reply, "ay") || !dbus_message_iter_init(reply, &root)) /* �ϸ����ֽ��������͡� */
-        goto codec_fail; /* ��������ظ��� */
-    dbus_message_iter_recurse(&root, &bytes); /* ����������顣 */
-    dbus_message_iter_get_fixed_array(&bytes, &codec, &count); /* ��������ֻ���õ���Ϣ�ͷ�ǰ�� */
-    if (1 != count || 21 != codec[0]) /* ��ǰЭ��ֻ֧��ʮ���� 21�� */
-        goto codec_fail; /* ������������롣 */
-    dbus_message_unref(reply); /* ����ɱ�����顣 */
-    reply = dictionary_method(link, link->audio, "AcquireNotify"); /* ȡ��֪ͨ����Ȩ���ȴ�ʵ�� MTU�� */
-    if (NULL == reply) { /* ��֧�֡��������ͻ���ռ�û�����ʧ�ܡ� */
-        fprintf(stderr, "AcquireNotify δ�ɹ�����ر������������򲢺˶� BlueZ��δ�ƹ� MTU ��顣\n"); /* ����Ĭ��������ȫ�ı���ģʽ�� */
-        return -1; /* �ȴ�ʵ�ʰ�˼�������ϡ� */
+    reply = dictionary_method(link, link->codec, "ReadValue"); /* 读取眼镜真实 codec。 */
+    if (NULL == reply) /* 读取失败不能假设是 21。 */
+        return -1; /* 终止初始化。 */
+    if (!dbus_message_has_signature(reply, "ay") || !dbus_message_iter_init(reply, &root)) /* 严格检查字节数组类型。 */
+        goto codec_fail; /* 清理错误回复。 */
+    dbus_message_iter_recurse(&root, &bytes); /* 进入编码数组。 */
+    dbus_message_iter_get_fixed_array(&bytes, &codec, &count); /* 数组数据只借用到消息释放前。 */
+    if (1 != count || 21 != codec[0]) /* 当前协议只支持十进制 21。 */
+        goto codec_fail; /* 不误解其他编码。 */
+    dbus_message_unref(reply); /* 已完成编码核验。 */
+    reply = dictionary_method(link, link->audio, "AcquireNotify"); /* 取得通知所有权并等待实际 MTU。 */
+    if (NULL == reply) { /* 不支持、被其他客户端占用或握手失败。 */
+        fprintf(stderr, "AcquireNotify 未成功；请关闭其他收音程序并核对 BlueZ，未绕过 MTU 检查。\n"); /* 不静默启动不安全的备用模式。 */
+        return -1; /* 等待实际板端兼容性诊断。 */
     }
-    dbus_error_init(&error); /* ��������ṹ������ʼ���� */
-    if (!dbus_message_has_signature(reply, "hq")) { /* �ȼ������ǩ�������ⲿ��ȡ�� FD ��ŷ������ʹ��� */
-        fprintf(stderr, "AcquireNotify �ظ�ӦΪ Unix FD �� uint16 MTU��\n"); /* ��ȷ�����ݷ���ֵ�� */
-        dbus_message_unref(reply); /* ��ʱû���������ת���κ� FD�� */
-        return -1; /* ����δ֪����ȡ�Ρ� */
+    dbus_error_init(&error); /* 解析错误结构独立初始化。 */
+    if (!dbus_message_has_signature(reply, "hq")) { /* 先检查整组签名，避免部分取出 FD 后才发现类型错误。 */
+        fprintf(stderr, "AcquireNotify 回复应为 Unix FD 加 uint16 MTU。\n"); /* 明确不兼容返回值。 */
+        dbus_message_unref(reply); /* 此时没有向调用者转交任何 FD。 */
+        return -1; /* 不对未知布局取参。 */
     }
-    if (!dbus_message_get_args(reply, &error, DBUS_TYPE_UNIX_FD, &fd, DBUS_TYPE_UINT16, &mtu, DBUS_TYPE_INVALID)) { /* libdbus ���ص� FD �����ɵ����߹رա� */
-        fprintf(stderr, "AcquireNotify �ظ�����%s\n", dbus_error_is_set(&error) ? error.message : "invalid signature"); /* ��ȷ����ֵ�����ݡ� */
-        dbus_error_free(&error); /* ���ս������� */
-        dbus_message_unref(reply); /* ����ԭʼ�ظ��� */
-        if (0 <= fd) /* ������ǰ׺��ȡ�� FD��Ҳ������ա� */
-            close(fd); /* ����ʧ�ܷ�֧й©�� */
-        return -1; /* ��ʹ�ð�ؽ���� */
+    if (!dbus_message_get_args(reply, &error, DBUS_TYPE_UNIX_FD, &fd, DBUS_TYPE_UINT16, &mtu, DBUS_TYPE_INVALID)) { /* libdbus 返回的 FD 副本由调用者关闭。 */
+        fprintf(stderr, "AcquireNotify 回复错误：%s\n", dbus_error_is_set(&error) ? error.message : "invalid signature"); /* 明确返回值不兼容。 */
+        dbus_error_free(&error); /* 回收解析错误。 */
+        dbus_message_unref(reply); /* 回收原始回复。 */
+        if (0 <= fd) /* 若解析前缀已取得 FD，也必须回收。 */
+            close(fd); /* 避免失败分支泄漏。 */
+        return -1; /* 不使用半截结果。 */
     }
-    dbus_message_unref(reply); /* ��ȡ���� FD �ж�������Ȩ�� */
-    link->notify_fd = fd; /* ����ʧ��ͳһ�� ble_close ���ա� */
-    link->mtu = mtu; /* չʾ���жϾ�ʹ��ʵ�ʷ���ֵ�� */
-    if (AUDIO_MTU_MIN > mtu) { /* ��ǰ���֪ͨ��Ҫ���� 166 �ֽ� ATT MTU�� */
-        fprintf(stderr, "ʵ�� MTU=%u��С�� %u���ܾ���ʼ������\n", mtu, AUDIO_MTU_MIN); /* ������ʵ��ϡ� */
-        return -1; /* ��Ӳ����� 517�� */
+    dbus_message_unref(reply); /* 提取出的 FD 有独立所有权。 */
+    link->notify_fd = fd; /* 后续失败统一由 ble_close 回收。 */
+    link->mtu = mtu; /* 展示和判断均使用实际返回值。 */
+    if (AUDIO_MTU_MIN > mtu) { /* 当前最大通知需要至少 166 字节 ATT MTU。 */
+        fprintf(stderr, "实际 MTU=%u，小于 %u，拒绝开始收音。\n", mtu, AUDIO_MTU_MIN); /* 给出真实诊断。 */
+        return -1; /* 不硬编码成 517。 */
     }
-    if (0 > getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &type_size) || SOCK_SEQPACKET != type) { /* ÿ�� recv ���뱣��һ��֪ͨ�ı߽硣 */
-        fprintf(stderr, "֪ͨ FD ����Ԥ�ڵ� SOCK_SEQPACKET���ܾ��²���߽硣\n"); /* �����ֽ������⵱������ Opus ���� */
-        return -1; /* ���������Լ�顣 */
+    if (0 > getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &type_size) || SOCK_SEQPACKET != type) { /* 每次 recv 必须保留一条通知的边界。 */
+        fprintf(stderr, "通知 FD 不是预期的 SOCK_SEQPACKET，拒绝猜测包边界。\n"); /* 不把字节流随意当成完整 Opus 包。 */
+        return -1; /* 交给兼容性检查。 */
     }
-    if (0 > fcntl(fd, F_SETFD, FD_CLOEXEC)) /* �ӽ��̲�Ӧ�̳�����������Դ�� */
-        return -1; /* �����������ʼ��ʧ�ܡ� */
-    printf("BLE ��Ƶ������codec=21��ʵ�� MTU=%u�������붩�Ĳ����Զ���ʼ¼����\n", mtu); /* ��¼����Ȩ�ֿ���ʾ�� */
-    return 0; /* ֪ͨ FD ��������ѭ�� poll�� */
+    if (0 > fcntl(fd, F_SETFD, FD_CLOEXEC)) /* 子进程不应继承蓝牙接收资源。 */
+        return -1; /* 清理并报告初始化失败。 */
+    printf("BLE 音频就绪：codec=21，实际 MTU=%u。连接与订阅不会自动开始录音。\n", mtu); /* 与录音授权分开显示。 */
+    return 0; /* 通知 FD 可用于主循环 poll。 */
 codec_fail:
-    fprintf(stderr, "��������������֧�ֵĵ��ֽ� 21\n"); /* ��ʾЭ�鲻ƥ�䡣 */
-    dbus_message_unref(reply); /* ���ղ����ݻظ��� */
-    return -1; /* ������δ֪���롣 */
+    fprintf(stderr, "编码特征不是受支持的单字节 21\n"); /* 显示协议不匹配。 */
+    dbus_message_unref(reply); /* 回收不兼容回复。 */
+    return -1; /* 不订阅未知编码。 */
 }
 
 int ble_connect(struct ble_link *link, const char *address, const volatile sig_atomic_t *stop)
 {
-    char normalized[18] = {0}; /* BlueZ ·��ʹ���»��߷ָ��Ĵ�д��ַ�� */
-    size_t i; /* ��ַ�ַ��±ꡣ */
-    int known, connected, resolved; /* �ֱ��¼���֡����Ӻͷ����������� */
-    int64_t deadline; /* ��ʼ��ʹ�����޵ĵ�����ֹʱ�䡣 */
-    int length; /* ·����ʽ�����ȡ� */
+    char normalized[18] = {0}; /* BlueZ 路径使用下划线分隔的大写地址。 */
+    size_t i; /* 地址字符下标。 */
+    int known, connected, resolved; /* 分别记录发现、连接和服务解析结果。 */
+    int64_t deadline; /* 初始化使用有限的单调截止时间。 */
+    int length; /* 路径格式化长度。 */
 
-    if (!protocol_address_valid(address)) /* �����н������ٴκ����ⲿ���롣 */
-        return -1; /* �������������·���� */
-    for (i = 0; i < 17; i++) /* ��ַֻ�����Ѻ����ʮ�����ƺ�ð�š� */
-        normalized[i] = ':' == address[i] ? '_' : (char)toupper((unsigned char)address[i]); /* ���� BlueZ ·��Լ���� */
-    length = snprintf(link->device, sizeof(link->device), "%s/dev_%s", link->adapter, normalized); /* ��ȷ�豸�Ϳ������� */
-    if (0 > length || sizeof(link->device) <= (size_t)length) /* ���·�������� */
-        return -1; /* �����Խضϵ�ַ�� */
-    known = device_known(link); /* �Ȳ黺�棬���ⲻ��Ҫɨ�衣 */
-    if (0 > known) /* ���ߴ����ܽ���Ϊ�豸δ���֡� */
-        return -1; /* ��ֹ��ʼ���� */
-    if (!known) { /* Ŀ��û�л���ʱ������ʱ���֡� */
-        if (0 > start_discovery(link)) /* ȡ���Լ��ķ��ֻỰ�� */
-            return -1; /* ���������Ӳ����ڶ��� */
-        deadline = recording_clock_ms(0) + 15000; /* �״η������ʮ���롣 */
-        while (!*stop && 0 == known && recording_clock_ms(0) < deadline) { /* ��������ż����ȴ��� */
-            if (!dbus_connection_read_write_dispatch(link->bus, 250)) /* ���� I/O �ȴ�����ʹ��˯��ͬ���� */
-                break; /* ����ʧЧ�����뿪�� */
-            known = device_known(link); /* ���Ŀ������Ƿ��ѳ��֡� */
+    if (!protocol_address_valid(address)) /* 命令行解析后再次核验外部输入。 */
+        return -1; /* 不生成任意对象路径。 */
+    for (i = 0; i < 17; i++) /* 地址只包含已核验的十六进制和冒号。 */
+        normalized[i] = ':' == address[i] ? '_' : (char)toupper((unsigned char)address[i]); /* 适配 BlueZ 路径约定。 */
+    length = snprintf(link->device, sizeof(link->device), "%s/dev_%s", link->adapter, normalized); /* 明确设备和控制器。 */
+    if (0 > length || sizeof(link->device) <= (size_t)length) /* 检查路径容量。 */
+        return -1; /* 不尝试截断地址。 */
+    known = device_known(link); /* 先查缓存，避免不必要扫描。 */
+    if (0 > known) /* 总线错误不能解释为设备未发现。 */
+        return -1; /* 终止初始化。 */
+    if (!known) { /* 目标没有缓存时进行限时发现。 */
+        if (0 > start_discovery(link)) /* 取得自己的发现会话。 */
+            return -1; /* 不继续连接不存在对象。 */
+        deadline = recording_clock_ms(0) + 15000; /* 首次发现最多十五秒。 */
+        while (!*stop && 0 == known && recording_clock_ms(0) < deadline) { /* 条件满足才继续等待。 */
+            if (!dbus_connection_read_write_dispatch(link->bus, 250)) /* 总线 I/O 等待，不使用睡眠同步。 */
+                break; /* 连接失效立即离开。 */
+            known = device_known(link); /* 检查目标对象是否已出现。 */
         }
-        stop_discovery(link); /* ���÷��ֳ���ռ��������Դ�� */
+        stop_discovery(link); /* 不让发现持续占用无线资源。 */
     }
-    if (1 != known || *stop) { /* δ���ֻ��û�ȡ�������������ӡ� */
-        fprintf(stderr, "ָ���豸��δ���ֻ�������ȡ��������ִ�� --scan��\n"); /* ָ����һ���ɲ�����顣 */
-        return -1; /* ��ȷʧ�ܡ� */
+    if (1 != known || *stop) { /* 未发现或用户取消都不继续连接。 */
+        fprintf(stderr, "指定设备尚未发现或连接已取消，请先执行 --scan。\n"); /* 指明下一步可操作检查。 */
+        return -1; /* 明确失败。 */
     }
-    connected = get_boolean(link, link->device, DEVICE, "Connected"); /* ������ռ�������ӵ��豸�� */
-    if (0 != connected) { /* �����ӻ��ȡʧ��ʱ�����ӹܡ� */
-        fprintf(stderr, "�豸�����ӻ�״̬δ֪�������˳������۾���������\n"); /* �������ߵ������ͻ��ˡ� */
-        return -1; /* �����������ӡ� */
+    connected = get_boolean(link, link->device, DEVICE, "Connected"); /* 避免抢占已有连接的设备。 */
+    if (0 != connected) { /* 已连接或读取失败时都不接管。 */
+        fprintf(stderr, "设备已连接或状态未知，请先退出其他眼镜蓝牙程序。\n"); /* 不主动踢掉其他客户端。 */
+        return -1; /* 保留其他连接。 */
     }
-    link->owns_connection = 1; /* ��ȷ��δ���ӣ�������ֻ�����Լ������ӳ��ԡ� */
-    if (0 > empty_method(link, link->device, DEVICE, "Connect")) /* Connect �ظ�֮������ȴ���������� */
-        return -1; /* ���ܲ�����ɣ��ر�ʱ������������ */
-    deadline = recording_clock_ms(0) + 15000; /* �������Ҳ����ȷ��ֹʱ�䡣 */
-    resolved = 0; /* ������ Connect ��������з��֡� */
-    while (!*stop && recording_clock_ms(0) < deadline) { /* ��ʼ�������ȴ�������ɡ� */
-        resolved = get_boolean(link, link->device, DEVICE, "ServicesResolved"); /* ��ȡ��ʵ����״̬�� */
-        if (0 != resolved) /* �ɹ�����ʵ���󶼽����ȴ��� */
-            break; /* ���������Է������ */
-        if (!dbus_connection_read_write_dispatch(link->bus, 250)) /* �ȴ����������� */
-            break; /* ����ʧЧʱֹͣ�� */
+    link->owns_connection = 1; /* 已确认未连接，接下来只回收自己的连接尝试。 */
+    if (0 > empty_method(link, link->device, DEVICE, "Connect")) /* Connect 回复之后仍需等待服务解析。 */
+        return -1; /* 可能部分完成，关闭时会请求清理。 */
+    deadline = recording_clock_ms(0) + 15000; /* 服务解析也有明确截止时间。 */
+    resolved = 0; /* 不假设 Connect 已完成所有发现。 */
+    while (!*stop && recording_clock_ms(0) < deadline) { /* 初始化允许等待属性完成。 */
+        resolved = get_boolean(link, link->device, DEVICE, "ServicesResolved"); /* 读取真实解析状态。 */
+        if (0 != resolved) /* 成功或真实错误都结束等待。 */
+            break; /* 不反复忽略服务错误。 */
+        if (!dbus_connection_read_write_dispatch(link->bus, 250)) /* 等待蓝牙服务活动。 */
+            break; /* 总线失效时停止。 */
     }
-    if (1 != resolved || *stop || 0 > find_characteristics(link)) /* Ŀ��������Ψһ�������� */
-        return -1; /* �����������������Ƶ�� */
-    return acquire_audio(link); /* ��������벢ȡ����ʵ MTU ��֪ͨ FD�� */
+    if (1 != resolved || *stop || 0 > find_characteristics(link)) /* 目标服务必须唯一且完整。 */
+        return -1; /* 不订阅其他服务的音频。 */
+    return acquire_audio(link); /* 最后核验编码并取得真实 MTU 和通知 FD。 */
 }
 
 int ble_control(struct ble_link *link, uint8_t command)
 {
-    DBusMessage *message = NULL; /* ���������ɵ�ǰ���ô������ͷš� */
-    DBusMessageIter root, bytes, dict, entry, variant; /* ���� ay �� a{sv} ���������� */
-    const uint8_t *data = &command; /* �̶����� API ��Ҫ�ֽ�ָ��ĵ�ַ�� */
-    const char *key = "type", *type = "request"; /* ��ȷʹ������Ӧ�� ATT д�롣 */
-    int ok; /* �ۼƲ����������� */
+    DBusMessage *message = NULL; /* 控制请求由当前调用创建并释放。 */
+    DBusMessageIter root, bytes, dict, entry, variant; /* 构造 ay 和 a{sv} 两个参数。 */
+    const uint8_t *data = &command; /* 固定数组 API 需要字节指针的地址。 */
+    const char *key = "type", *type = "request"; /* 明确使用有响应的 ATT 写入。 */
+    int ok; /* 累计参数构造结果。 */
 
-    if (NULL != link->pending_control) { /* ͬʱֻ����һ���и����õ�������;�� */
-        fprintf(stderr, "��һ��������δ�յ�Ӧ�𣬱���δ���͡�\n"); /* �����޽�������л���ȷ�ط��� */
-        return -1; /* ���÷��������ղ����û��Ժ���ȷ������ */
+    if (NULL != link->pending_control) { /* 同时只允许一个有副作用的请求在途。 */
+        fprintf(stderr, "上一条控制尚未收到应答，本次未发送。\n"); /* 避免无界命令队列或不明确重发。 */
+        return -1; /* 调用方保留接收并让用户稍后明确操作。 */
     }
-    message = dbus_message_new_method_call(BLUEZ, link->control, CHARACTERISTIC, "WriteValue"); /* ���Ѻ����������д�롣 */
-    if (NULL == message) /* �����Ϣ���䡣 */
-        return -1; /* ������׷�Ӳ����� */
-    dbus_message_iter_init_append(message, &root); /* �������ֽ����鿪ʼ�� */
-    ok = dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "y", &bytes); /* ���������ֽ����顣 */
-    ok = ok && dbus_message_iter_append_fixed_array(&bytes, DBUS_TYPE_BYTE, &data, 1); /* ��׷��һ�������ֽڡ� */
-    ok = ok && dbus_message_iter_close_container(&root, &bytes); /* ��� ay ������ */
-    ok = ok && dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "{sv}", &dict); /* ����д��ѡ� */
-    ok = ok && dbus_message_iter_open_container(&dict, DBUS_TYPE_DICT_ENTRY, NULL, &entry); /* ���� type � */
-    ok = ok && dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &key); /* д��ѡ������ */
-    ok = ok && dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "s", &variant); /* type ���ַ����� */
-    ok = ok && dbus_message_iter_append_basic(&variant, DBUS_TYPE_STRING, &type); /* ѡ�� request�� */
-    ok = ok && dbus_message_iter_close_container(&entry, &variant); /* ����ѡ��ֵ�� */
-    ok = ok && dbus_message_iter_close_container(&dict, &entry); /* �����ֵ�� */
-    ok = ok && dbus_message_iter_close_container(&root, &dict); /* ����ѡ�����顣 */
-    if (!ok) { /* ��������ʧ�ܲ��ܷ��Ͱ����� */
-        dbus_message_unref(message); /* �ͷ���δ���� call ������ */
-        return -1; /* ��������ʽ�ظ����͡� */
+    message = dbus_message_new_method_call(BLUEZ, link->control, CHARACTERISTIC, "WriteValue"); /* 向已核验控制特征写入。 */
+    if (NULL == message) /* 检查消息分配。 */
+        return -1; /* 不继续追加参数。 */
+    dbus_message_iter_init_append(message, &root); /* 参数从字节数组开始。 */
+    ok = dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "y", &bytes); /* 创建命令字节数组。 */
+    ok = ok && dbus_message_iter_append_fixed_array(&bytes, DBUS_TYPE_BYTE, &data, 1); /* 仅追加一个控制字节。 */
+    ok = ok && dbus_message_iter_close_container(&root, &bytes); /* 完成 ay 参数。 */
+    ok = ok && dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "{sv}", &dict); /* 创建写入选项。 */
+    ok = ok && dbus_message_iter_open_container(&dict, DBUS_TYPE_DICT_ENTRY, NULL, &entry); /* 创建 type 项。 */
+    ok = ok && dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &key); /* 写入选项名。 */
+    ok = ok && dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "s", &variant); /* type 是字符串。 */
+    ok = ok && dbus_message_iter_append_basic(&variant, DBUS_TYPE_STRING, &type); /* 选择 request。 */
+    ok = ok && dbus_message_iter_close_container(&entry, &variant); /* 结束选项值。 */
+    ok = ok && dbus_message_iter_close_container(&dict, &entry); /* 结束字典项。 */
+    ok = ok && dbus_message_iter_close_container(&root, &dict); /* 结束选项数组。 */
+    if (!ok) { /* 参数构造失败不能发送半截命令。 */
+        dbus_message_unref(message); /* 释放尚未交给 call 的请求。 */
+        return -1; /* 不尝试隐式重复发送。 */
     }
-    ok = dbus_connection_send_with_reply(link->bus, message, &link->pending_control, 10000); /* �첽�Ŷӣ�������ȡ��Ƶ�� */
-    dbus_message_unref(message); /* �����Ѿ����з�����������á� */
-    if (!ok || NULL == link->pending_control) /* �ڴ治���δ�ܽ�����;���� */
-        return -1; /* ����Ĭ�ظ����͡� */
-    printf("���� 0x%02x ���ύ���ȴ�д��Ӧ��\n", command); /* ����ʵ���״̬��ȷ���֡� */
-    return 0; /* ����ʾ�����ѽ��뷢�Ͷ��С� */
+    ok = dbus_connection_send_with_reply(link->bus, message, &link->pending_control, 10000); /* 异步排队，继续读取音频。 */
+    dbus_message_unref(message); /* 总线已经持有发送所需的引用。 */
+    if (!ok || NULL == link->pending_control) /* 内存不足等未能建立在途请求。 */
+        return -1; /* 不静默重复发送。 */
+    printf("控制 0x%02x 已提交，等待写入应答。\n", command); /* 与真实完成状态明确区分。 */
+    return 0; /* 仅表示控制已进入发送队列。 */
 }
 
 int ble_control_result(struct ble_link *link)
 {
-    DBusMessage *reply = NULL; /* �����Ѿ���ɵ��첽�ظ��� */
-    int ret = 0; /* Ĭ��û��ʧ�ܡ� */
+    DBusMessage *reply = NULL; /* 接收已经完成的异步回复。 */
+    int ret = 0; /* 默认没有失败。 */
 
-    if (NULL == link->pending_control || !dbus_pending_call_get_completed(link->pending_control)) /* δ���ʱ��������ѭ���� */
-        return 0; /* ��Ƶ���ռ������С� */
-    reply = dbus_pending_call_steal_reply(link->pending_control); /* ȡ�ûظ��Ķ������á� */
-    dbus_pending_call_unref(link->pending_control); /* �ͷ���;������Դ�� */
-    link->pending_control = NULL; /* �����û�����һ����ȷ���ơ� */
-    if (NULL == reply || DBUS_MESSAGE_TYPE_ERROR == dbus_message_get_type(reply)) { /* ��ʱ��Э����󶼲���Ϊ�ɹ��� */
-        fprintf(stderr, "����Ӧ��ʧ�ܣ�%s��������ܲ�ȷ�������Զ��ط���\n", NULL == reply ? "no reply" : dbus_message_get_error_name(reply)); /* �����и���������Ľ���߽硣 */
-        ret = -1; /* ��ʧ�ܱ�������õ㡣 */
-    } else { /* ֻ����ʵ�յ�����Ӧ�����ʾ��Ӧ�� */
-        printf("�������յ�д��Ӧ���۾����ձ���͹���״̬��δ֪��\n"); /* ��αװ�豸ҵ����ɡ� */
+    if (NULL == link->pending_control || !dbus_pending_call_get_completed(link->pending_control)) /* 未完成时不阻塞主循环。 */
+        return 0; /* 音频接收继续进行。 */
+    reply = dbus_pending_call_steal_reply(link->pending_control); /* 取得回复的独立引用。 */
+    dbus_pending_call_unref(link->pending_control); /* 释放在途请求资源。 */
+    link->pending_control = NULL; /* 允许用户发下一条明确控制。 */
+    if (NULL == reply || DBUS_MESSAGE_TYPE_ERROR == dbus_message_get_type(reply)) { /* 超时和协议错误都不视为成功。 */
+        fprintf(stderr, "控制应答失败：%s；结果可能不确定，不自动重发。\n", NULL == reply ? "no reply" : dbus_message_get_error_name(reply)); /* 保留有副作用请求的结果边界。 */
+        ret = -1; /* 将失败报告给调用点。 */
+    } else { /* 只有真实收到正常应答才显示已应答。 */
+        printf("控制已收到写入应答；眼镜最终保存和工作状态仍未知。\n"); /* 不伪装设备业务完成。 */
     }
-    if (NULL != reply) /* û�лظ�ʱ���� unref ��ָ�롣 */
-        dbus_message_unref(reply); /* �ͷŻظ����á� */
-    return ret; /* �������ʧ����ʽֹͣ���ط�¼���� */
+    if (NULL != reply) /* 没有回复时不能 unref 空指针。 */
+        dbus_message_unref(reply); /* 释放回复引用。 */
+    return ret; /* 不因控制失败隐式停止或重发录音。 */
 }
 
 void ble_close(struct ble_link *link)
 {
-    if (NULL != link->pending_control) { /* �˳�ʱ��������δȷ���Ŀ��ƽ���� */
-        fprintf(stderr, "�˳�ʱ����Ӧ����δ��ɣ����Զ��ط���\n"); /* ��ȷ�����ȷ���� */
-        dbus_pending_call_cancel(link->pending_control); /* ȡ�����صȴ�������ŵ�����Ѿ����͵���� */
-        dbus_pending_call_unref(link->pending_control); /* �ͷŵȴ���Դ�� */
-        link->pending_control = NULL; /* ��ֹ�ظ��ͷš� */
+    if (NULL != link->pending_control) { /* 退出时可能仍有未确定的控制结果。 */
+        fprintf(stderr, "退出时控制应答尚未完成，不自动重发。\n"); /* 明确结果不确定。 */
+        dbus_pending_call_cancel(link->pending_control); /* 取消本地等待，不承诺撤销已经发送的命令。 */
+        dbus_pending_call_unref(link->pending_control); /* 释放等待资源。 */
+        link->pending_control = NULL; /* 防止重复释放。 */
     }
-    if (0 <= link->notify_fd) { /* ���ͷ�֪ͨ����Ȩ�� */
-        close(link->notify_fd); /* �ر� FD ���� AcquireNotify�� */
-        link->notify_fd = -1; /* �����ظ��رա� */
+    if (0 <= link->notify_fd) { /* 先释放通知所有权。 */
+        close(link->notify_fd); /* 关闭 FD 会解除 AcquireNotify。 */
+        link->notify_fd = -1; /* 避免重复关闭。 */
     }
-    if (NULL == link->bus) /* ��ʼ��������ȡ������ǰʧ�ܡ� */
-        return; /* ����Դ��Ҫ��һ���ͷš� */
-    if (dbus_connection_get_is_connected(link->bus)) { /* ֻ�������Կ��òŷ������������� */
-        stop_discovery(link); /* �����Լ��Գ��еķ��ֻỰ�� */
-        if (link->owns_connection) /* ���Ͽ�������û�н��������ӡ� */
-            empty_method(link, link->device, DEVICE, "Disconnect"); /* �����ⷢ�� stop���۾� SD �ɼ���¼���� */
+    if (NULL == link->bus) /* 初始化可能在取得总线前失败。 */
+        return; /* 无资源需要进一步释放。 */
+    if (dbus_connection_get_is_connected(link->bus)) { /* 只有总线仍可用才发送清理方法。 */
+        stop_discovery(link); /* 回收自己仍持有的发现会话。 */
+        if (link->owns_connection) /* 不断开本进程没有建立的连接。 */
+            empty_method(link, link->device, DEVICE, "Disconnect"); /* 不额外发送 stop，眼镜 SD 可继续录音。 */
     }
-    dbus_connection_close(link->bus); /* ˽�������ɴ�������ʽ�رա� */
-    dbus_connection_unref(link->bus); /* �ͷ����ü����� */
-    link->bus = NULL; /* ������ͷž���� */
-    link->owns_connection = 0; /* ��ǰ�����Ĳ���ӵ���豸���ӡ� */
+    dbus_connection_close(link->bus); /* 私有连接由创建方显式关闭。 */
+    dbus_connection_unref(link->bus); /* 释放引用计数。 */
+    link->bus = NULL; /* 清除已释放句柄。 */
+    link->owns_connection = 0; /* 当前上下文不再拥有设备连接。 */
 }

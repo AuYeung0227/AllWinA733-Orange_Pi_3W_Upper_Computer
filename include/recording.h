@@ -1,15 +1,15 @@
 #ifndef RECORDING_H
 #define RECORDING_H
 
-#include <stddef.h> /* size_t ��ʾ���Ƶ��������� */
-#include <stdint.h> /* ʱ�����֪ͨʹ�ù̶�λ�����͡� */
+#include <stddef.h> /* size_t 表示复制的数据量。 */
+#include <stdint.h> /* 时间戳与通知使用固定位宽类型。 */
 
-struct recording; /* ״ֻ̬�� recording.c ���壬�ļ���д���̶߳�ռ�� */
+struct recording; /* 状态只由 recording.c 定义，文件由写入线程独占。 */
 
-int64_t recording_clock_ms(int realtime); /* realtime=0 Ϊ����ʱ�ӣ�1 Ϊ����ʱ�ӡ� */
-int recording_start(struct recording **result, const char *root); /* �����н���к�д���̡߳� */
-int recording_post(struct recording *recording, const uint8_t *data, size_t size, int64_t mono_ms, int64_t real_ms); /* ֻ��������֪ͨ�� */
-int recording_failed(struct recording *recording); /* �ڻ��Ᵽ���²�ѯ��̨ʧ��״̬�� */
-int recording_stop(struct recording *recording, const char *reason, int incomplete); /* ֹͣ���պ��ſն��в�������Դ�� */
+int64_t recording_clock_ms(int realtime); /* realtime=0 为单调时钟，1 为日历时钟。 */
+int recording_start(struct recording **result, const char *root); /* 建立有界队列和写入线程。 */
+int recording_post(struct recording *recording, const uint8_t *data, size_t size, int64_t mono_ms, int64_t real_ms); /* 只复制完整通知。 */
+int recording_failed(struct recording *recording); /* 在互斥保护下查询后台失败状态。 */
+int recording_stop(struct recording *recording, const char *reason, int incomplete); /* 停止接收后排空队列并回收资源。 */
 
 #endif

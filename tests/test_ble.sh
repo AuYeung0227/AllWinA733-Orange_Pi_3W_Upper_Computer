@@ -1,5 +1,5 @@
 #!/bin/sh
-# �� dbus-run-session ��ģ�� BlueZ����������ʵϵͳ������
+# 在 dbus-run-session 内模拟 BlueZ，不访问真实系统蓝牙。
 set -eu
 program=$1
 server=$2
@@ -58,6 +58,9 @@ run_capture()
 start_server scan
 "$program" --scan --seconds=1 >"$test_dir/scan.output" 2>&1
 grep -q 'OMI Glass' "$test_dir/scan.output"
+# 核对扫描提示的 UTF-8 原字节，基准不依赖源码字符编码。
+scan_prefix=$(printf '\346\211\253\346\217\217 BLE \347\234\274\351\225\234')
+LC_ALL=C grep -Fq -- "$scan_prefix" "$test_dir/scan.output"
 stop_server
 
 run_capture normal 0

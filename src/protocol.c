@@ -1,66 +1,66 @@
-#include <ctype.h> /* isxdigit ���ʮ�����Ƶ�ַ�ַ��� */
-#include <string.h> /* strlen/strcmp ���ڹ̶���ʽ������ */
-#include <opus/opus.h> /* Opus �����ӿ�У�������Ͱ�ʱ���� */
-#include "protocol.h" /* ��ģ���Э�鳣���������� */
+#include <ctype.h> /* isxdigit 检查十六进制地址字符。 */
+#include <string.h> /* strlen/strcmp 用于固定格式参数。 */
+#include <opus/opus.h> /* Opus 公共接口校验声道和包时长。 */
+#include "protocol.h" /* 本模块的协议常量与声明。 */
 
 int protocol_address_valid(const char *address)
 {
-    size_t i; /* ��ǰ���ĵ�ַ�ַ��±ꡣ */
+    size_t i; /* 当前检查的地址字符下标。 */
 
-    if (NULL == address || 17 != strlen(address)) /* ��ַ����Ϊ������λʮ�����ơ� */
-        return 0; /* ��ʽ����ʱ�ܾ����ӡ� */
-    for (i = 0; i < 17; i++) { /* ���ַ���飬������·����հ��ַ��� */
-        if (2 == i % 3) { /* ÿ�����ķָ�λ�ñ�����ð�š� */
-            if (':' != address[i]) /* �ָ��ַ������ϸ�ʽ�� */
-                return 0; /* ���ظ�ʽ��Ч�� */
-        } else if (!isxdigit((unsigned char)address[i])) { /* ����λ�ñ�����ʮ���������֡� */
-            return 0; /* ���ظ�ʽ��Ч�� */
+    if (NULL == address || 17 != strlen(address)) /* 地址必须为六组两位十六进制。 */
+        return 0; /* 格式错误时拒绝连接。 */
+    for (i = 0; i < 17; i++) { /* 逐字符检查，不接受路径或空白字符。 */
+        if (2 == i % 3) { /* 每组后面的分隔位置必须是冒号。 */
+            if (':' != address[i]) /* 分隔字符不符合格式。 */
+                return 0; /* 返回格式无效。 */
+        } else if (!isxdigit((unsigned char)address[i])) { /* 其余位置必须是十六进制数字。 */
+            return 0; /* 返回格式无效。 */
         }
     }
-    return 1; /* ����λ�þ�ͨ����顣 */
+    return 1; /* 所有位置均通过检查。 */
 }
 
 int protocol_control(const char *text, uint8_t *command)
 {
-    if (!strcmp(text, "start")) /* start ��Ӧ�̼��ֶ�¼������ */
-        *command = 0x30; /* ֻ����ʵ��Э���ֽڣ��������ַ����� */
-    else if (!strcmp(text, "stop")) /* stop ��Ӧ��ȫֹͣ���� */
-        *command = 0x31; /* ����ɹ��Բ������豸�Ѿ�������ɡ� */
-    else if (!strcmp(text, "auto")) /* auto �ָ��Զ�����ģʽ�� */
-        *command = 0x34; /* �Զ�ģʽ�����۾�������Чģ�塣 */
-    else if (!strcmp(text, "standby")) /* standby ����ͨѶ������ */
-        *command = 0x35; /* �������������Ϊ���˯�ߡ� */
-    else /* �����ı�������֧�ֵĿ��Ʋ����� */
-        return -1; /* ����Ĭ���ͼ��ݻ�δ֪��� */
-    return 0; /* �������Ѿ��ɹ�ӳ�䡣 */
+    if (!strcmp(text, "start")) /* start 对应固件手动录音请求。 */
+        *command = 0x30; /* 只发送实际协议字节，不发送字符串。 */
+    else if (!strcmp(text, "stop")) /* stop 对应安全停止请求。 */
+        *command = 0x31; /* 请求成功仍不代表设备已经保存完成。 */
+    else if (!strcmp(text, "auto")) /* auto 恢复自动声纹模式。 */
+        *command = 0x34; /* 自动模式依赖眼镜已有有效模板。 */
+    else if (!strcmp(text, "standby")) /* standby 请求通讯待机。 */
+        *command = 0x35; /* 不将此请求解释为深度睡眠。 */
+    else /* 其余文本不是受支持的控制操作。 */
+        return -1; /* 不静默发送兼容或未知命令。 */
+    return 0; /* 命令名已经成功映射。 */
 }
 
 int protocol_audio(const uint8_t *data, size_t size, uint16_t *sequence)
 {
-    int samples; /* Opus ���� 16kHz �µ��������� */
+    int samples; /* Opus 包在 16kHz 下的样本数。 */
 
-    if (4 > size || AUDIO_PACKET_MAX < size || 0 != data[2]) /* У������͵�ǰ�̶���Ƭ�š� */
-        return -1; /* ������֪ͨ���ܽ�����롣 */
-    if (1 != opus_packet_get_nb_channels(data + 3)) /* �̼�Ӧ��������� Opus�� */
-        return -1; /* �����Ի������������Э�顣 */
-    samples = opus_packet_get_nb_samples(data + 3, (opus_int32)(size - 3), AUDIO_RATE); /* ��ѯʱ����������������� */
-    if (AUDIO_SAMPLES != samples) /* ÿ��֪ͨ����ǡ�ö�Ӧ 20ms�� */
-        return -1; /* ����ʽ��Ч��ʱ������ʱ�ܾ��� */
-    *sequence = (uint16_t)(data[0] | ((uint16_t)data[1] << 8)); /* ��С�˷�ʽ��װ 16 λ���š� */
-    return 0; /* �ṹ���ɹ����������Կ��ܷ����𻵡� */
+    if (4 > size || AUDIO_PACKET_MAX < size || 0 != data[2]) /* 校验包长和当前固定分片号。 */
+        return -1; /* 非完整通知不能进入解码。 */
+    if (1 != opus_packet_get_nb_channels(data + 3)) /* 固件应输出单声道 Opus。 */
+        return -1; /* 不擅自混音或接受其他协议。 */
+    samples = opus_packet_get_nb_samples(data + 3, (opus_int32)(size - 3), AUDIO_RATE); /* 查询时长，不分配解码器。 */
+    if (AUDIO_SAMPLES != samples) /* 每条通知必须恰好对应 20ms。 */
+        return -1; /* 包格式无效或时长不符时拒绝。 */
+    *sequence = (uint16_t)(data[0] | ((uint16_t)data[1] << 8)); /* 按小端方式组装 16 位包号。 */
+    return 0; /* 结构检查成功，深层解码仍可能发现损坏。 */
 }
 
 enum sequence_result protocol_sequence(uint16_t previous, uint16_t current, unsigned int *missing)
 {
-    uint16_t delta = (uint16_t)(current - previous); /* �޷��Ų�ֵ��Ȼ�������Ż��ơ� */
+    uint16_t delta = (uint16_t)(current - previous); /* 无符号差值自然处理包号回绕。 */
 
-    *missing = 0; /* Ĭ��û�п�������ȱ���� */
-    if (1 == delta) /* ����ǰ�����������ơ� */
-        return SEQUENCE_NEXT; /* ����ͬһ����Ƭ�Ρ� */
-    if (0 == delta) /* ͬһ�������ٴγ��֡� */
-        return SEQUENCE_DUPLICATE; /* ��ֹ�ظ���Ƶ�� */
-    if (32768 <= delta) /* ��Ȧ���ⰴ����/�������� */
-        return SEQUENCE_OLD; /* ���������ӵ����ݽӻص�ǰƬ�Ρ� */
-    *missing = delta - 1; /* ��¼������Ч��֮��ȱ�ٵİ����� */
-    return SEQUENCE_GAP; /* �ֶκ󱣴浱ǰ�°��� */
+    *missing = 0; /* 默认没有可量化的缺包。 */
+    if (1 == delta) /* 正常前进，包括回绕。 */
+        return SEQUENCE_NEXT; /* 继续同一连续片段。 */
+    if (0 == delta) /* 同一个包号再次出现。 */
+        return SEQUENCE_DUPLICATE; /* 防止重复音频。 */
+    if (32768 <= delta) /* 半圈以外按过旧/倒序处理。 */
+        return SEQUENCE_OLD; /* 不将旧连接的数据接回当前片段。 */
+    *missing = delta - 1; /* 记录两次有效包之间缺少的包数。 */
+    return SEQUENCE_GAP; /* 分段后保存当前新包。 */
 }

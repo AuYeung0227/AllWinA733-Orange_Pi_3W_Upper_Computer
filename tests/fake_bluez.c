@@ -1,218 +1,218 @@
-#include <assert.h> /* ���ڸ�����Է�����ʹ�ö��ԡ� */
-#include <fcntl.h> /* �������Ծ����ļ��� */
-#include <signal.h> /* shell ��������������ֹ���Է��� */
-#include <stdint.h> /* ����֪ͨ�ֽڡ� */
-#include <stdio.h> /* �����ļ����ܿز�����ϡ� */
-#include <stdlib.h> /* �����˳��롣 */
-#include <string.h> /* ģ�ⷽ����·��ƥ�䡣 */
-#include <sys/socket.h> /* ͨ����ʵ Unix FD ���� AcquireNotify�� */
-#include <unistd.h> /* ���Խ��̵� FD �������ڡ� */
-#include <dbus/dbus.h> /* ʹ����ʵ D-Bus ������� FD ���ݡ� */
-#include <opus/opus.h> /* ���ɺϳ���Ƶ�����漰�û�¼���� */
-#include "protocol.h" /* ֻ��������Э���ʶ����Ӧ�ɲ��Զ������졣 */
+#include <assert.h> /* 仅在隔离测试服务中使用断言。 */
+#include <fcntl.h> /* 创建测试就绪文件。 */
+#include <signal.h> /* shell 在用例结束后终止测试服务。 */
+#include <stdint.h> /* 测试通知字节。 */
+#include <stdio.h> /* 就绪文件和受控测试诊断。 */
+#include <stdlib.h> /* 进程退出码。 */
+#include <string.h> /* 模拟方法和路径匹配。 */
+#include <sys/socket.h> /* 通过真实 Unix FD 测试 AcquireNotify。 */
+#include <unistd.h> /* 测试进程的 FD 生命周期。 */
+#include <dbus/dbus.h> /* 使用真实 D-Bus 编解码与 FD 传递。 */
+#include <opus/opus.h> /* 生成合成音频，不涉及用户录音。 */
+#include "protocol.h" /* 只共享公开协议标识，响应由测试独立构造。 */
 
-#define BASE "/org/bluez/hci0" /* ���������е������������ */
-#define DEV BASE "/dev_02_00_00_00_00_01" /* ��ȷ�ı��ع������Ե�ַ�� */
-#define SVC DEV "/service0001" /* ���Է������·���� */
-#define AUDIO SVC "/char0001" /* ������Ƶ����·���� */
-#define CODEC SVC "/char0002" /* ���Ա�������·���� */
-#define CONTROL SVC "/char0003" /* ���Կ�������·���� */
+#define BASE "/org/bluez/hci0" /* 隔离总线中的虚拟控制器。 */
+#define DEV BASE "/dev_02_00_00_00_00_01" /* 明确的本地管理测试地址。 */
+#define SVC DEV "/service0001" /* 测试服务对象路径。 */
+#define AUDIO SVC "/char0001" /* 测试音频特征路径。 */
+#define CODEC SVC "/char0002" /* 测试编码特征路径。 */
+#define CONTROL SVC "/char0003" /* 测试控制特征路径。 */
 
 static void add_property(DBusMessageIter *props, const char *name, int type, const char *signature, const void *value)
 {
-    DBusMessageIter entry, variant; /* �����׼ sv �ֵ�� */
+    DBusMessageIter entry, variant; /* 构造标准 sv 字典项。 */
 
-    assert(dbus_message_iter_open_container(props, DBUS_TYPE_DICT_ENTRY, NULL, &entry)); /* �����ԡ� */
-    assert(dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &name)); /* д���������� */
-    assert(dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, signature, &variant)); /* ����ʵ���ͷ�װֵ�� */
-    assert(dbus_message_iter_append_basic(&variant, type, value)); /* д��һ����������ֵ�� */
-    assert(dbus_message_iter_close_container(&entry, &variant)); /* ��� variant�� */
-    assert(dbus_message_iter_close_container(props, &entry)); /* ����ֵ�� */
+    assert(dbus_message_iter_open_container(props, DBUS_TYPE_DICT_ENTRY, NULL, &entry)); /* 打开属性。 */
+    assert(dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &name)); /* 写入属性名。 */
+    assert(dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, signature, &variant)); /* 按真实类型封装值。 */
+    assert(dbus_message_iter_append_basic(&variant, type, value)); /* 写入一个基本类型值。 */
+    assert(dbus_message_iter_close_container(&entry, &variant)); /* 完成 variant。 */
+    assert(dbus_message_iter_close_container(props, &entry)); /* 完成字典项。 */
 }
 
 static DBusMessage *managed(DBusMessage *request, const char *mode, int connected)
 {
-    DBusMessage *reply = dbus_message_new_method_return(request); /* ������ʵ�����ظ��� */
-    DBusMessageIter root, objects, object, interfaces, iface, props; /* ���� ObjectManager ǩ���㼶�� */
-    const char *paths[] = {BASE, DEV, SVC, AUDIO, CODEC, CONTROL}; /* ������������ */
+    DBusMessage *reply = dbus_message_new_method_return(request); /* 创建真实方法回复。 */
+    DBusMessageIter root, objects, object, interfaces, iface, props; /* 完整 ObjectManager 签名层级。 */
+    const char *paths[] = {BASE, DEV, SVC, AUDIO, CODEC, CONTROL}; /* 六个独立对象。 */
     const char *types[] = {"org.bluez.Adapter1", "org.bluez.Device1", "org.bluez.GattService1",
-                           "org.bluez.GattCharacteristic1", "org.bluez.GattCharacteristic1", "org.bluez.GattCharacteristic1"}; /* ÿ������Ľӿڡ� */
-    const char *uuids[] = {GLASS_AUDIO, GLASS_CODEC, GLASS_CONTROL}; /* ������ʵ���� UUID�� */
-    const char *text; /* ��ǰҪ���ӵ��ַ����� */
-    dbus_bool_t yes = TRUE, is_connected = connected; /* ����ֵ����ʹ�� D-Bus ���͡� */
-    int i; /* �����±ꡣ */
+                           "org.bluez.GattCharacteristic1", "org.bluez.GattCharacteristic1", "org.bluez.GattCharacteristic1"}; /* 每个对象的接口。 */
+    const char *uuids[] = {GLASS_AUDIO, GLASS_CODEC, GLASS_CONTROL}; /* 三个真实兼容 UUID。 */
+    const char *text; /* 当前要附加的字符串。 */
+    dbus_bool_t yes = TRUE, is_connected = connected; /* 布尔值必须使用 D-Bus 类型。 */
+    int i; /* 对象下标。 */
 
-    assert(NULL != reply); /* ���Ա������ܺ��Է���ʧ�ܡ� */
-    if (!strcmp(mode, "malformed")) { /* ��֤�ͻ��˾ܾ������ ObjectManager ���͡� */
-        text = "not-an-object-dictionary"; /* �����ṩ�����ݲ��֡� */
-        assert(dbus_message_append_args(reply, DBUS_TYPE_STRING, &text, DBUS_TYPE_INVALID)); /* ���ʹ���ǩ���� */
-        return reply; /* �ͻ���Ӧ��ʽʧ�ܶ����Ǳ����� */
+    assert(NULL != reply); /* 测试本身不能忽略分配失败。 */
+    if (!strcmp(mode, "malformed")) { /* 验证客户端拒绝错误的 ObjectManager 类型。 */
+        text = "not-an-object-dictionary"; /* 故意提供不兼容布局。 */
+        assert(dbus_message_append_args(reply, DBUS_TYPE_STRING, &text, DBUS_TYPE_INVALID)); /* 发送错误签名。 */
+        return reply; /* 客户端应显式失败而不是崩溃。 */
     }
-    dbus_message_iter_init_append(reply, &root); /* �ӵ�һ���ظ�������ʼ�� */
-    assert(dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "{oa{sa{sv}}}", &objects)); /* �������ֵ䡣 */
-    for (i = 0; i < 6; i++) { /* ������������ա� */
-        assert(dbus_message_iter_open_container(&objects, DBUS_TYPE_DICT_ENTRY, NULL, &object)); /* �򿪶��� */
-        assert(dbus_message_iter_append_basic(&object, DBUS_TYPE_OBJECT_PATH, &paths[i])); /* ָ������·���� */
-        assert(dbus_message_iter_open_container(&object, DBUS_TYPE_ARRAY, "{sa{sv}}", &interfaces)); /* �ӿ��ֵ䡣 */
-        assert(dbus_message_iter_open_container(&interfaces, DBUS_TYPE_DICT_ENTRY, NULL, &iface)); /* �򿪵�ǰ�ӿڡ� */
-        assert(dbus_message_iter_append_basic(&iface, DBUS_TYPE_STRING, &types[i])); /* д��ӿ����� */
-        assert(dbus_message_iter_open_container(&iface, DBUS_TYPE_ARRAY, "{sv}", &props)); /* �������ֵ䡣 */
-        if (0 == i) { /* ������������ʵ�������ԡ� */
-            add_property(&props, "Powered", DBUS_TYPE_BOOLEAN, "b", &yes); /* ��ʾģ��������ѿ����� */
-        } else if (1 == i) { /* �豸��������ɨ��;�ȷ��ַ��λ�� */
-            text = "02:00:00:00:00:01"; /* ���ع����ĺϳɵ�ַ�� */
-            add_property(&props, "Address", DBUS_TYPE_STRING, "s", &text); /* ������ַƥ�䡣 */
-            text = "OMI Glass"; /* ģ�⵱ǰ�̼��㲥���� */
-            add_property(&props, "Name", DBUS_TYPE_STRING, "s", &text); /* ����ɨ��չʾ��ѡ�� */
-            text = BASE; /* �豸���ڵ�ǰ����������� */
-            add_property(&props, "Adapter", DBUS_TYPE_OBJECT_PATH, "o", &text); /* ��������������ݡ� */
-            add_property(&props, "Connected", DBUS_TYPE_BOOLEAN, "b", &is_connected); /* ��ӳ���ӵ���״̬�� */
-        } else if (2 == i) { /* ��ȷ��������� */
-            text = GLASS_SERVICE; /* ���ݷ��� UUID�� */
-            add_property(&props, "UUID", DBUS_TYPE_STRING, "s", &text); /* �ͻ��˾ݴ˶�λ���� */
-            text = DEV; /* ��������ڲ����豸�� */
-            add_property(&props, "Device", DBUS_TYPE_OBJECT_PATH, "o", &text); /* ��ֹ���豸��ƥ�䡣 */
-        } else { /* Ϊ�����������ø��� UUID �ͷ�������� */
-            text = uuids[i - 3]; /* ���̶�˳��ѡ���������͡� */
-            add_property(&props, "UUID", DBUS_TYPE_STRING, "s", &text); /* д������� UUID�� */
-            text = SVC; /* ����������ָ������ */
-            add_property(&props, "Service", DBUS_TYPE_OBJECT_PATH, "o", &text); /* �ͻ��˱���˶Ը����ԡ� */
+    dbus_message_iter_init_append(reply, &root); /* 从第一个回复参数开始。 */
+    assert(dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "{oa{sa{sv}}}", &objects)); /* 外层对象字典。 */
+    for (i = 0; i < 6; i++) { /* 逐个构造服务快照。 */
+        assert(dbus_message_iter_open_container(&objects, DBUS_TYPE_DICT_ENTRY, NULL, &object)); /* 打开对象。 */
+        assert(dbus_message_iter_append_basic(&object, DBUS_TYPE_OBJECT_PATH, &paths[i])); /* 指定对象路径。 */
+        assert(dbus_message_iter_open_container(&object, DBUS_TYPE_ARRAY, "{sa{sv}}", &interfaces)); /* 接口字典。 */
+        assert(dbus_message_iter_open_container(&interfaces, DBUS_TYPE_DICT_ENTRY, NULL, &iface)); /* 打开当前接口。 */
+        assert(dbus_message_iter_append_basic(&iface, DBUS_TYPE_STRING, &types[i])); /* 写入接口名。 */
+        assert(dbus_message_iter_open_container(&iface, DBUS_TYPE_ARRAY, "{sv}", &props)); /* 打开属性字典。 */
+        if (0 == i) { /* 控制器具有真实布尔属性。 */
+            add_property(&props, "Powered", DBUS_TYPE_BOOLEAN, "b", &yes); /* 表示模拟控制器已开启。 */
+        } else if (1 == i) { /* 设备对象用于扫描和精确地址定位。 */
+            text = "02:00:00:00:00:01"; /* 本地管理的合成地址。 */
+            add_property(&props, "Address", DBUS_TYPE_STRING, "s", &text); /* 允许地址匹配。 */
+            text = "OMI Glass"; /* 模拟当前固件广播名。 */
+            add_property(&props, "Name", DBUS_TYPE_STRING, "s", &text); /* 允许扫描展示候选。 */
+            text = BASE; /* 设备属于当前虚拟控制器。 */
+            add_property(&props, "Adapter", DBUS_TYPE_OBJECT_PATH, "o", &text); /* 多控制器过滤依据。 */
+            add_property(&props, "Connected", DBUS_TYPE_BOOLEAN, "b", &is_connected); /* 反映连接调用状态。 */
+        } else if (2 == i) { /* 明确服务归属。 */
+            text = GLASS_SERVICE; /* 兼容服务 UUID。 */
+            add_property(&props, "UUID", DBUS_TYPE_STRING, "s", &text); /* 客户端据此定位服务。 */
+            text = DEV; /* 服务仅属于测试设备。 */
+            add_property(&props, "Device", DBUS_TYPE_OBJECT_PATH, "o", &text); /* 防止跨设备误匹配。 */
+        } else { /* 为三个特征配置各自 UUID 和服务归属。 */
+            text = uuids[i - 3]; /* 按固定顺序选择特征类型。 */
+            add_property(&props, "UUID", DBUS_TYPE_STRING, "s", &text); /* 写入该特征 UUID。 */
+            text = SVC; /* 特征归属于指定服务。 */
+            add_property(&props, "Service", DBUS_TYPE_OBJECT_PATH, "o", &text); /* 客户端必须核对该属性。 */
         }
-        assert(dbus_message_iter_close_container(&iface, &props)); /* ����������顣 */
-        assert(dbus_message_iter_close_container(&interfaces, &iface)); /* ��ɽӿ�� */
-        assert(dbus_message_iter_close_container(&object, &interfaces)); /* ��ɽӿ����顣 */
-        assert(dbus_message_iter_close_container(&objects, &object)); /* ��ɶ���� */
+        assert(dbus_message_iter_close_container(&iface, &props)); /* 完成属性数组。 */
+        assert(dbus_message_iter_close_container(&interfaces, &iface)); /* 完成接口项。 */
+        assert(dbus_message_iter_close_container(&object, &interfaces)); /* 完成接口数组。 */
+        assert(dbus_message_iter_close_container(&objects, &object)); /* 完成对象项。 */
     }
-    assert(dbus_message_iter_close_container(&root, &objects)); /* ������������ֵ䡣 */
-    return reply; /* �ɷ�����ѭ��ͳһ���ͺ��ͷš� */
+    assert(dbus_message_iter_close_container(&root, &objects)); /* 完成整个对象字典。 */
+    return reply; /* 由服务主循环统一发送和释放。 */
 }
 
 static void send_audio(int fd, unsigned int count, int corrupt)
 {
-    OpusEncoder *encoder = NULL; /* ֻ���ɲ��Ծ����� */
-    opus_int16 pcm[AUDIO_SAMPLES] = {0}; /* �˹��������������������� */
-    uint8_t packet[AUDIO_PACKET_MAX] = {0}; /* ��ͷ�ͱ��븺�ء� */
-    int error, size; /* �����ʼ����ʵ�ʸ��س��ȡ� */
-    unsigned int i; /* Ҫ���͵�֡�±ꡣ */
-    uint16_t sequence; /* �ӻ��Ƹ�����ʼ�����Կͻ��˴����� */
+    OpusEncoder *encoder = NULL; /* 只生成测试静音。 */
+    opus_int16 pcm[AUDIO_SAMPLES] = {0}; /* 人工样本不包含生物特征。 */
+    uint8_t packet[AUDIO_PACKET_MAX] = {0}; /* 包头和编码负载。 */
+    int error, size; /* 编码初始化和实际负载长度。 */
+    unsigned int i; /* 要发送的帧下标。 */
+    uint16_t sequence; /* 从回绕附近开始，测试客户端处理。 */
 
-    encoder = opus_encoder_create(AUDIO_RATE, 1, OPUS_APPLICATION_VOIP, &error); /* ʹ�ù�������ӿںϳɸ��ء� */
-    assert(NULL != encoder && OPUS_OK == error); /* ������������Ч�� */
-    size = opus_encode(encoder, pcm, AUDIO_SAMPLES, packet + 3, AUDIO_PACKET_MAX - 3); /* ���ɺϷ� 20ms ���� */
-    assert(0 < size); /* ����ʧ�ܲ��ܵ�����ʧ�ܡ� */
-    if (corrupt) { /* �����ʱ����ȷ���ڲ� CBR ���ȷǷ��ĸ��ء� */
-        packet[3] = 0x01; /* ���� 10ms ������֡����ʱ����Ϊ 20ms�� */
-        packet[4] = 0; /* ��֡ CBR ��ʣ�೤��Ϊ�������������ܾ��� */
-        size = 2; /* �����𻵸���������֤��������� */
+    encoder = opus_encoder_create(AUDIO_RATE, 1, OPUS_APPLICATION_VOIP, &error); /* 使用公开编码接口合成负载。 */
+    assert(NULL != encoder && OPUS_OK == error); /* 编码器必须有效。 */
+    size = opus_encode(encoder, pcm, AUDIO_SAMPLES, packet + 3, AUDIO_PACKET_MAX - 3); /* 生成合法 20ms 包。 */
+    assert(0 < size); /* 编码失败不能当接收失败。 */
+    if (corrupt) { /* 构造包时长正确但内部 CBR 长度非法的负载。 */
+        packet[3] = 0x01; /* 两个 10ms 单声道帧，总时长仍为 20ms。 */
+        packet[4] = 0; /* 两帧 CBR 的剩余长度为奇数，解码必须拒绝。 */
+        size = 2; /* 保留损坏负载用于验证深层解码错误。 */
     }
-    for (i = 0; i < count; i++) { /* �����ɳ����ͻ��˵��� 64 ���Ķ��߻�ѹ�� */
-        sequence = (uint16_t)(65530U + i); /* ���� 65535 �� 0 �Ļ��ơ� */
-        packet[0] = (uint8_t)sequence; /* ���ŵ��ֽڡ� */
-        packet[1] = (uint8_t)(sequence >> 8); /* ���Ÿ��ֽڡ� */
-        assert(size + 3 == send(fd, packet, (size_t)size + 3, MSG_NOSIGNAL)); /* ÿ�� seqpacket ��Ӧһ��֪ͨ�� */
+    for (i = 0; i < count; i++) { /* 可生成超过客户端单轮 64 包的断线积压。 */
+        sequence = (uint16_t)(65530U + i); /* 覆盖 65535 到 0 的回绕。 */
+        packet[0] = (uint8_t)sequence; /* 包号低字节。 */
+        packet[1] = (uint8_t)(sequence >> 8); /* 包号高字节。 */
+        assert(size + 3 == send(fd, packet, (size_t)size + 3, MSG_NOSIGNAL)); /* 每个 seqpacket 对应一条通知。 */
     }
-    opus_encoder_destroy(encoder); /* �ͷźϳɱ������� */
+    opus_encoder_destroy(encoder); /* 释放合成编码器。 */
 }
 
 int main(int argc, char **argv)
 {
-    DBusError error; /* ����Ự���ߵĴ������ */
-    DBusConnection *bus = NULL; /* ���Է��񲻷���ϵͳ�������ߡ� */
-    DBusMessage *request = NULL, *reply = NULL; /* ÿ������ͻظ��� */
-    DBusMessageIter root, value, bytes, options, entry, variant; /* �����͹��췽�������� */
-    const char *mode, *interface, *name, *key, *type; /* �ܿز���ģʽ�ͷ����ֶΡ� */
-    dbus_bool_t boolean = TRUE; /* Powered/ServicesResolved ��ģ��ֵ�� */
-    dbus_uint16_t mtu; /* ͨ������ FD ���ݷ��ص� MTU�� */
-    unsigned char codec, *command = NULL; /* �������ͺ�д���ֽڡ� */
-    int connected = 0, sockets[2] = {-1, -1}, notify = -1, count, file; /* ����״̬����Դ����� */
+    DBusError error; /* 隔离会话总线的错误对象。 */
+    DBusConnection *bus = NULL; /* 测试服务不访问系统蓝牙总线。 */
+    DBusMessage *request = NULL, *reply = NULL; /* 每轮请求和回复。 */
+    DBusMessageIter root, value, bytes, options, entry, variant; /* 解析和构造方法参数。 */
+    const char *mode, *interface, *name, *key, *type; /* 受控测试模式和方法字段。 */
+    dbus_bool_t boolean = TRUE; /* Powered/ServicesResolved 的模拟值。 */
+    dbus_uint16_t mtu; /* 通过真正 FD 传递返回的 MTU。 */
+    unsigned char codec, *command = NULL; /* 编码类型和写入字节。 */
+    int connected = 0, sockets[2] = {-1, -1}, notify = -1, count, file; /* 服务状态和资源句柄。 */
 
-    assert(3 == argc); /* shell �ṩ ready �ļ������ģʽ�� */
-    mode = argv[2]; /* ��ʹ��δ��֤���ⲿ�������á� */
-    dbus_error_init(&error); /* ��ʼ�����ߴ���ṹ�� */
-    bus = dbus_bus_get_private(DBUS_BUS_SESSION, &error); /* ������ dbus-run-session ��������ʱ���ߡ� */
-    assert(NULL != bus); /* �������߱����������� */
-    assert(DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER == dbus_bus_request_name(bus, "org.bluez", DBUS_NAME_FLAG_DO_NOT_QUEUE, &error)); /* ��ռ��ʱ�������� */
-    file = open(argv[1], O_WRONLY | O_CREAT | O_EXCL, 0600); /* ֪ͨ shell ��������ȡ�á� */
-    assert(0 <= file); /* �����Ǽ����û��ļ��� */
-    assert(0 == close(file)); /* �����ļ����豣���򿪾���� */
-    for (;;) { /* ģ�����ֻ�ڸò����ӽ��������С� */
-        assert(dbus_connection_read_write(bus, 100)); /* ͨ����ʵ���ߵȴ������� */
-        request = dbus_connection_pop_message(bus); /* ȡ�õ�ǰ��������Ϣ�� */
-        if (NULL == request) /* ��ʱ��������Ϣ�� */
-            continue; /* �����������ڵ����� */
-        if (DBUS_MESSAGE_TYPE_METHOD_CALL != dbus_message_get_type(request)) { /* ���������Լ�������֪ͨ�� */
-            dbus_message_unref(request); /* �ͷŷǷ�����Ϣ�� */
-            continue; /* �ȴ���һ���á� */
+    assert(3 == argc); /* shell 提供 ready 文件与测试模式。 */
+    mode = argv[2]; /* 不使用未验证的外部服务配置。 */
+    dbus_error_init(&error); /* 初始化总线错误结构。 */
+    bus = dbus_bus_get_private(DBUS_BUS_SESSION, &error); /* 仅连接 dbus-run-session 创建的临时总线。 */
+    assert(NULL != bus); /* 测试总线必须已启动。 */
+    assert(DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER == dbus_bus_request_name(bus, "org.bluez", DBUS_NAME_FLAG_DO_NOT_QUEUE, &error)); /* 独占临时服务名。 */
+    file = open(argv[1], O_WRONLY | O_CREAT | O_EXCL, 0600); /* 通知 shell 服务名已取得。 */
+    assert(0 <= file); /* 不覆盖既有用户文件。 */
+    assert(0 == close(file)); /* 就绪文件无需保留打开句柄。 */
+    for (;;) { /* 模拟服务只在该测试子进程中运行。 */
+        assert(dbus_connection_read_write(bus, 100)); /* 通过真实总线等待方法。 */
+        request = dbus_connection_pop_message(bus); /* 取得当前待处理消息。 */
+        if (NULL == request) /* 超时或尚无消息。 */
+            continue; /* 不处理不存在的请求。 */
+        if (DBUS_MESSAGE_TYPE_METHOD_CALL != dbus_message_get_type(request)) { /* 忽略总线自己的名称通知。 */
+            dbus_message_unref(request); /* 释放非方法消息。 */
+            continue; /* 等待下一调用。 */
         }
-        reply = dbus_message_new_method_return(request); /* Ĭ�Ϸ����ɹ��ջظ��� */
-        assert(NULL != reply); /* ��������Ϣ���䡣 */
-        if (dbus_message_is_method_call(request, "org.freedesktop.DBus.ObjectManager", "GetManagedObjects")) { /* ���ر�׼����ͼ�� */
-            dbus_message_unref(reply); /* ʹ��ר�Ź�����ֵ�ظ��� */
-            reply = managed(request, mode, connected); /* ÿ�η�ӳ��ǰ����״̬�� */
-        } else if (dbus_message_is_method_call(request, "org.freedesktop.DBus.Properties", "Get")) { /* ���ؿͻ��˱���Ĳ������ԡ� */
-            assert(dbus_message_get_args(request, &error, DBUS_TYPE_STRING, &interface, DBUS_TYPE_STRING, &name, DBUS_TYPE_INVALID)); /* �˶� ss ������ */
-            boolean = !strcmp(name, "Connected") ? connected : TRUE; /* δ����ʱ����αװ�����ӡ� */
-            dbus_message_iter_init_append(reply, &root); /* Get ���ص��� variant�� */
-            assert(dbus_message_iter_open_container(&root, DBUS_TYPE_VARIANT, "b", &value)); /* ��������Ϊ������ */
-            assert(dbus_message_iter_append_basic(&value, DBUS_TYPE_BOOLEAN, &boolean)); /* д������ֵ�� */
-            assert(dbus_message_iter_close_container(&root, &value)); /* ��� variant�� */
-        } else if (dbus_message_is_method_call(request, "org.bluez.Device1", "Connect")) { /* �ͻ�����ʽ�������ӡ� */
-            connected = 1; /* �������Զ�ȡ�����ѽ���״̬�� */
-        } else if (dbus_message_is_method_call(request, "org.bluez.Device1", "Disconnect")) { /* �ͻ��������Լ������ӡ� */
-            connected = 0; /* ����ģ�����ӡ� */
-        } else if (dbus_message_is_method_call(request, "org.bluez.GattCharacteristic1", "ReadValue")) { /* ����������ȡ�� */
-            codec = !strcmp(mode, "bad_codec") ? 20 : 21; /* ����ģʽ���ܱ��ͻ����ƹ��� */
-            command = &codec; /* fixed_array ��Ҫ���ֽ�ָ���ַ�� */
-            dbus_message_iter_init_append(reply, &root); /* ay ΪΨһ���ز����� */
-            assert(dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "y", &bytes)); /* �������顣 */
-            assert(dbus_message_iter_append_fixed_array(&bytes, DBUS_TYPE_BYTE, &command, 1)); /* ֻ����һ�������ֽڡ� */
-            assert(dbus_message_iter_close_container(&root, &bytes)); /* ��ɱ������顣 */
-        } else if (dbus_message_is_method_call(request, "org.bluez.GattCharacteristic1", "AcquireNotify")) { /* ʹ������ Unix FD ���Խ���·�ߡ� */
-            if (!strcmp(mode, "no_acquire")) { /* ��ǰ������ⲻ�ṩ AcquireNotify�� */
-                dbus_message_unref(reply); /* �ĳɱ�׼����ظ��� */
-                reply = dbus_message_new_error(request, "org.bluez.Error.NotSupported", "test unsupported"); /* �ͻ��˱�����ȷʧ�ܡ� */
-            } else { /* ������С MTU ģʽ��������ʵ socket�� */
-                assert(0 == socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets)); /* ����֪ͨ�߽硣 */
-                mtu = !strcmp(mode, "low_mtu") ? 23 : 247; /* ������ʵֵ�жϣ����ǹ̶� 517�� */
-                assert(dbus_message_append_args(reply, DBUS_TYPE_UNIX_FD, &sockets[0], DBUS_TYPE_UINT16, &mtu, DBUS_TYPE_INVALID)); /* ��Ϣ���� FD �ĸ����� */
-                assert(0 == close(sockets[0])); /* ���Է����ͷŴ����ԭʼ���á� */
-                notify = sockets[1]; /* ��������������ˡ� */
+        reply = dbus_message_new_method_return(request); /* 默认方法成功空回复。 */
+        assert(NULL != reply); /* 检查测试消息分配。 */
+        if (dbus_message_is_method_call(request, "org.freedesktop.DBus.ObjectManager", "GetManagedObjects")) { /* 返回标准对象图。 */
+            dbus_message_unref(reply); /* 使用专门构造的字典回复。 */
+            reply = managed(request, mode, connected); /* 每次反映当前连接状态。 */
+        } else if (dbus_message_is_method_call(request, "org.freedesktop.DBus.Properties", "Get")) { /* 返回客户端必需的布尔属性。 */
+            assert(dbus_message_get_args(request, &error, DBUS_TYPE_STRING, &interface, DBUS_TYPE_STRING, &name, DBUS_TYPE_INVALID)); /* 核对 ss 参数。 */
+            boolean = !strcmp(name, "Connected") ? connected : TRUE; /* 未连接时不能伪装已连接。 */
+            dbus_message_iter_init_append(reply, &root); /* Get 返回单个 variant。 */
+            assert(dbus_message_iter_open_container(&root, DBUS_TYPE_VARIANT, "b", &value)); /* 属性类型为布尔。 */
+            assert(dbus_message_iter_append_basic(&value, DBUS_TYPE_BOOLEAN, &boolean)); /* 写入属性值。 */
+            assert(dbus_message_iter_close_container(&root, &value)); /* 完成 variant。 */
+        } else if (dbus_message_is_method_call(request, "org.bluez.Device1", "Connect")) { /* 客户端显式建立连接。 */
+            connected = 1; /* 后续属性读取返回已解析状态。 */
+        } else if (dbus_message_is_method_call(request, "org.bluez.Device1", "Disconnect")) { /* 客户端清理自己的连接。 */
+            connected = 0; /* 结束模拟连接。 */
+        } else if (dbus_message_is_method_call(request, "org.bluez.GattCharacteristic1", "ReadValue")) { /* 编码特征读取。 */
+            codec = !strcmp(mode, "bad_codec") ? 20 : 21; /* 故障模式不能被客户端绕过。 */
+            command = &codec; /* fixed_array 需要传字节指针地址。 */
+            dbus_message_iter_init_append(reply, &root); /* ay 为唯一返回参数。 */
+            assert(dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "y", &bytes)); /* 创建数组。 */
+            assert(dbus_message_iter_append_fixed_array(&bytes, DBUS_TYPE_BYTE, &command, 1)); /* 只返回一个编码字节。 */
+            assert(dbus_message_iter_close_container(&root, &bytes)); /* 完成编码数组。 */
+        } else if (dbus_message_is_method_call(request, "org.bluez.GattCharacteristic1", "AcquireNotify")) { /* 使用真正 Unix FD 测试接收路线。 */
+            if (!strcmp(mode, "no_acquire")) { /* 当前服务故意不提供 AcquireNotify。 */
+                dbus_message_unref(reply); /* 改成标准错误回复。 */
+                reply = dbus_message_new_error(request, "org.bluez.Error.NotSupported", "test unsupported"); /* 客户端必须明确失败。 */
+            } else { /* 正常和小 MTU 模式均返回真实 socket。 */
+                assert(0 == socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets)); /* 保持通知边界。 */
+                mtu = !strcmp(mode, "low_mtu") ? 23 : 247; /* 测试真实值判断，而非固定 517。 */
+                assert(dbus_message_append_args(reply, DBUS_TYPE_UNIX_FD, &sockets[0], DBUS_TYPE_UINT16, &mtu, DBUS_TYPE_INVALID)); /* 消息持有 FD 的副本。 */
+                assert(0 == close(sockets[0])); /* 测试服务释放传输端原始引用。 */
+                notify = sockets[1]; /* 服务仅保留发包端。 */
             }
-        } else if (dbus_message_is_method_call(request, "org.bluez.GattCharacteristic1", "WriteValue")) { /* ��֤��ʵ������������� */
-            if (!strcmp(mode, "control_error")) { /* ģ�������ѷ������豸�ܾ����ơ� */
-                dbus_message_unref(reply); /* ����ʵ����ظ��滻�ճɹ��ظ��� */
-                reply = dbus_message_new_error(request, "org.bluez.Error.Failed", "test command rejected"); /* �ͻ��˱�����ʾ������ʧ�ܡ� */
-                goto send_reply; /* ��������Ƶ����͵͵��ʧ�ܱ�ɳɹ��� */
+        } else if (dbus_message_is_method_call(request, "org.bluez.GattCharacteristic1", "WriteValue")) { /* 验证真实控制请求参数。 */
+            if (!strcmp(mode, "control_error")) { /* 模拟请求已发出但设备拒绝控制。 */
+                dbus_message_unref(reply); /* 用真实错误回复替换空成功回复。 */
+                reply = dbus_message_new_error(request, "org.bluez.Error.Failed", "test command rejected"); /* 客户端必须显示并保留失败。 */
+                goto send_reply; /* 不生成音频，不偷偷把失败变成成功。 */
             }
-            assert(dbus_message_has_signature(request, "aya{sv}")); /* ����ʹ���ֽ������ѡ���ֵ䡣 */
-            assert(dbus_message_iter_init(request, &root)); /* �����������顣 */
-            dbus_message_iter_recurse(&root, &bytes); /* ȡ��ʵ�������ֽڡ� */
-            dbus_message_iter_get_fixed_array(&bytes, &command, &count); /* ����ֽ������� */
-            assert(1 == count && 0x30 == command[0]); /* ������ֻ������ȷ�� manual start�� */
-            dbus_message_iter_next(&root); /* ����д��ѡ���ֵ䡣 */
-            dbus_message_iter_recurse(&root, &options); /* ��ȡΨһ type �ֵ�� */
-            dbus_message_iter_recurse(&options, &entry); /* ������������ֵ�� */
-            dbus_message_iter_get_basic(&entry, &key); /* ��ȡѡ����� */
-            assert(!strcmp(key, "type")); /* д��ģʽ����ȱʧ�� */
-            dbus_message_iter_next(&entry); /* �Ƶ� variant�� */
-            dbus_message_iter_recurse(&entry, &variant); /* ȡ���ַ���ֵ�� */
-            dbus_message_iter_get_basic(&variant, &type); /* ��ȡ�������͡� */
-            assert(!strcmp(type, "request")); /* ������������Ӧ��� */
-            assert(0 <= notify); /* ����������ȡ��֪ͨ������ */
-            send_audio(notify, !strcmp(mode, "drop") ? 130 : 3, !strcmp(mode, "bad_opus")); /* ͬʱ�������������Ͷ��߻�ѹ�� */
-            if (!strcmp(mode, "drop")) { /* ģ�ⷢ�������������ߡ� */
-                close(notify); /* �ÿͻ���ͬʱ�����ɶ��� HUP�� */
-                notify = -1; /* ��������ʱ�ظ��رա� */
+            assert(dbus_message_has_signature(request, "aya{sv}")); /* 必须使用字节数组加选项字典。 */
+            assert(dbus_message_iter_init(request, &root)); /* 进入命令数组。 */
+            dbus_message_iter_recurse(&root, &bytes); /* 取得实际命令字节。 */
+            dbus_message_iter_get_fixed_array(&bytes, &command, &count); /* 检查字节数量。 */
+            assert(1 == count && 0x30 == command[0]); /* 本测试只允许明确的 manual start。 */
+            dbus_message_iter_next(&root); /* 进入写入选项字典。 */
+            dbus_message_iter_recurse(&root, &options); /* 读取唯一 type 字典项。 */
+            dbus_message_iter_recurse(&options, &entry); /* 进入属性名和值。 */
+            dbus_message_iter_get_basic(&entry, &key); /* 读取选项键。 */
+            assert(!strcmp(key, "type")); /* 写入模式不可缺失。 */
+            dbus_message_iter_next(&entry); /* 移到 variant。 */
+            dbus_message_iter_recurse(&entry, &variant); /* 取得字符串值。 */
+            dbus_message_iter_get_basic(&variant, &type); /* 读取请求类型。 */
+            assert(!strcmp(type, "request")); /* 不能误用无响应命令。 */
+            assert(0 <= notify); /* 发包必须在取得通知后发生。 */
+            send_audio(notify, !strcmp(mode, "drop") ? 130 : 3, !strcmp(mode, "bad_opus")); /* 同时覆盖深层解码错误和断线积压。 */
+            if (!strcmp(mode, "drop")) { /* 模拟发完数据立即断线。 */
+                close(notify); /* 让客户端同时看到可读与 HUP。 */
+                notify = -1; /* 避免清理时重复关闭。 */
             }
-        } else { /* ���ַ���ֻ��ȷ�Ͽͻ��˴����˱�׼�ӿڡ� */
+        } else { /* 发现方法只需确认客户端传入了标准接口。 */
             assert(dbus_message_is_method_call(request, "org.bluez.Adapter1", "SetDiscoveryFilter") ||
                    dbus_message_is_method_call(request, "org.bluez.Adapter1", "StartDiscovery") ||
-                   dbus_message_is_method_call(request, "org.bluez.Adapter1", "StopDiscovery")); /* δԤ�ڷ���Ӧʹ����ʧ�ܡ� */
+                   dbus_message_is_method_call(request, "org.bluez.Adapter1", "StopDiscovery")); /* 未预期方法应使测试失败。 */
         }
 send_reply:
-        assert(dbus_connection_send(bus, reply, NULL)); /* ���ظ����͸���ʵ�ͻ��ˡ� */
-        dbus_connection_flush(bus); /* ���Է���֤�����ظ���ʱ��� */
-        dbus_message_unref(reply); /* ���յ�ǰ�ظ��� */
-        dbus_message_unref(request); /* ���յ�ǰ���� */
+        assert(dbus_connection_send(bus, reply, NULL)); /* 将回复发送给真实客户端。 */
+        dbus_connection_flush(bus); /* 测试服务保证方法回复及时到达。 */
+        dbus_message_unref(reply); /* 回收当前回复。 */
+        dbus_message_unref(request); /* 回收当前请求。 */
     }
 }

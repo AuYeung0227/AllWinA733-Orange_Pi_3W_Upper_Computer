@@ -1,273 +1,273 @@
-#include <errno.h> /* ���ֽ�����poll �� recv �Ĵ�����Դ�� */
-#include <poll.h> /* �ȴ���Ƶ socket ���ն����롣 */
-#include <signal.h> /* Ctrl+C/SIGTERM �������˳���־�� */
-#include <stdio.h> /* ����������� */
-#include <stdlib.h> /* strtoul �ͽ����˳��롣 */
-#include <string.h> /* �򵥲���������ı�ƥ�䡣 */
-#include <sys/socket.h> /* ��֪ͨ���ݰ�������Ƶ�� */
-#include <unistd.h> /* �ն˶�ȡ�� FD �رա� */
-#include "app.h" /* ��ǰ�汾������ */
-#include "ble.h" /* BlueZ ͨ�š� */
-#include "env_check.h" /* ���� M0 ֻ����顣 */
-#include "protocol.h" /* ��ַ�Ϳ���У�顣 */
-#include "recording.h" /* �н�������ļ������ߡ� */
+#include <errno.h> /* 数字解析、poll 和 recv 的错误来源。 */
+#include <poll.h> /* 等待音频 socket 和终端输入。 */
+#include <signal.h> /* Ctrl+C/SIGTERM 仅设置退出标志。 */
+#include <stdio.h> /* 命令行输出。 */
+#include <stdlib.h> /* strtoul 和进程退出码。 */
+#include <string.h> /* 简单参数与控制文本匹配。 */
+#include <sys/socket.h> /* 按通知数据包接收音频。 */
+#include <unistd.h> /* 终端读取和 FD 关闭。 */
+#include "app.h" /* 当前版本常量。 */
+#include "ble.h" /* BlueZ 通信。 */
+#include "env_check.h" /* 保留 M0 只读检查。 */
+#include "protocol.h" /* 地址和控制校验。 */
+#include "recording.h" /* 有界队列与文件所有者。 */
 
-static volatile sig_atomic_t stop_requested; /* �����źŴ������������߳�֮�䴫���˳��¼��� */
+static volatile sig_atomic_t stop_requested; /* 仅在信号处理函数和主线程之间传递退出事件。 */
 
 static void stop_handler(int signal_number)
 {
-    (void)signal_number; /* �˴��������������˳��ź���Դ�� */
-    stop_requested = 1; /* ִֻ���첽�źŰ�ȫ�ı�־��ֵ�� */
+    (void)signal_number; /* 此处理函数不区分退出信号来源。 */
+    stop_requested = 1; /* 只执行异步信号安全的标志赋值。 */
 }
 
 static void print_usage(const char *program)
 {
-    printf("�÷���%s --help | --version | --check | --scan | --connect=��ַ\n", program); /* ÿ��ֻѡ��һ�������� */
-    printf("  --check [--storage-path=Ŀ¼]   M0 ֻ���������\n"); /* ����֮ǰ�Ĳ������̡� */
-    printf("  --scan [--seconds=10]          ��ʱɨ������۾�\n"); /* ɨ��ֻչʾ��ѡ�����Զ����ӡ� */
-    printf("  --connect=��ַ [--manual]      ���Ӳ����գ�manual ��ȷ�����ֶ�¼��\n"); /* Ĭ��ֻ���ģ�������¼���� */
-    printf("  --record-dir=Recordings        �����ļ������Ŀ¼\n"); /* ��Ŀ¼�����ã���д���û�·���� */
-    printf("  --seconds=��                  ����ʱ�ޣ�0 ��ʾ�� Ctrl+C\n"); /* ��ʱֻ�����������ա� */
-    printf("  --adapter=hci0                ָ������������\n"); /* �������ʱ���û���ȷѡ�� */
-    printf("���Ӻ����� start/stop/auto/standby���س����ͣ�quit ֻ�˳��������ա�\n"); /* �����˳����������۾�ֹͣ�� */
-    printf("M1 ����������ʵ�۾���֤ MTU������¼���������ȶ��ԡ�\n"); /* �Զ������Բ��ܴ����������ա� */
+    printf("用法：%s --help | --version | --check | --scan | --connect=地址\n", program); /* 每次只选择一个操作。 */
+    printf("  --check [--storage-path=目录]   M0 只读环境检查\n"); /* 兼容之前的部署流程。 */
+    printf("  --scan [--seconds=10]          限时扫描兼容眼镜\n"); /* 扫描只展示候选，不自动连接。 */
+    printf("  --connect=地址 [--manual]      连接并接收，manual 明确请求手动录音\n"); /* 默认只订阅，不启动录音。 */
+    printf("  --record-dir=Recordings        接收文件保存根目录\n"); /* 根目录可配置，不写死用户路径。 */
+    printf("  --seconds=秒                  连接时限，0 表示等 Ctrl+C\n"); /* 到时只结束本机接收。 */
+    printf("  --adapter=hci0                指定蓝牙控制器\n"); /* 多控制器时由用户明确选择。 */
+    printf("连接后输入 start/stop/auto/standby，回车发送；quit 只退出本机接收。\n"); /* 不把退出本机当成眼镜停止。 */
+    printf("M1 软件尚需真实眼镜验证 MTU、持续录音与无线稳定性。\n"); /* 自动化测试不能代替无线验收。 */
 }
 
 static int parse_seconds(const char *text, unsigned int *seconds)
 {
-    char *end = NULL; /* ָ���������δ���ĵ��ַ��� */
-    unsigned long value; /* ��ʹ���㹻�����ʱ���͡� */
+    char *end = NULL; /* 指向解析后尚未消耗的字符。 */
+    unsigned long value; /* 先使用足够大的临时类型。 */
 
-    if ('0' > text[0] || '9' < text[0]) /* �ܾ����š����ַ����������ı��� */
-        return -1; /* ������Чֵ����Ϊ�㡣 */
-    errno = 0; /* strtoul �Ĵ�������Ҫ����� errno�� */
-    value = strtoul(text, &end, 10); /* ��ʮ���ƽ��������� */
-    if (0 != errno || '\0' != *end || 86400 < value) /* ���һ�죬�Ҳ�����β�������� */
-        return -1; /* �ܾ��ضϺ������ */
-    *seconds = (unsigned int)value; /* ��Χ��֤����ת���� */
-    return 0; /* ��ֵ������Ϊʱ�����á� */
+    if ('0' > text[0] || '9' < text[0]) /* 拒绝负号、空字符串和任意文本。 */
+        return -1; /* 不将无效值解释为零。 */
+    errno = 0; /* strtoul 的错误检测需要先清除 errno。 */
+    value = strtoul(text, &end, 10); /* 按十进制解析秒数。 */
+    if (0 != errno || '\0' != *end || 86400 < value) /* 最多一天，且不接受尾随垃圾。 */
+        return -1; /* 拒绝截断和溢出。 */
+    *seconds = (unsigned int)value; /* 范围验证后再转换。 */
+    return 0; /* 数值可以作为时间配置。 */
 }
 
 static int receive_loop(struct ble_link *link, struct recording *recording, unsigned int seconds, int manual)
 {
-    struct pollfd fds[2] = {{0}}; /* �ֱ�ȴ�֪ͨ�Ϳ�ѡ�Ľ����նˡ� */
-    uint8_t packet[AUDIO_PACKET_MAX + 1]; /* ��һ�ֽ�ʶ�𳬳�֪ͨ�� */
-    char input[128], command[64] = {0}; /* �����ն����������� */
-    size_t used = 0, i; /* ��ǰ�����г��ȺͶ�ȡ�±ꡣ */
-    int discard = 0, terminal = isatty(STDIN_FILENO); /* �����ж��������ն˲����ս���ָ� */
-    int ret, round, drained, failed = 0; /* poll ����������޶������ʧ��״̬�� */
-    ssize_t size; /* recv/read ���з��ŷ���ֵ�� */
-    uint8_t value; /* ����У��Ŀ����ֽڡ� */
-    int64_t started = recording_clock_ms(0); /* ���ؽ���ʱ�޻�׼�� */
-    unsigned long long received = 0; /* ���̶߳�ռ���ռ����������ļ��߳�ֱ�ӹ����� */
-    const char *reason = "receiver_exit"; /* ������������Ĭ�ϲ��������۾��Ự֤���� */
+    struct pollfd fds[2] = {{0}}; /* 分别等待通知和可选的交互终端。 */
+    uint8_t packet[AUDIO_PACKET_MAX + 1]; /* 多一字节识别超长通知。 */
+    char input[128], command[64] = {0}; /* 限制终端输入容量。 */
+    size_t used = 0, i; /* 当前控制行长度和读取下标。 */
+    int discard = 0, terminal = isatty(STDIN_FILENO); /* 超长行丢弃，非终端不接收交互指令。 */
+    int ret, round, drained, failed = 0; /* poll 结果、本轮限额和最终失败状态。 */
+    ssize_t size; /* recv/read 的有符号返回值。 */
+    uint8_t value; /* 经过校验的控制字节。 */
+    int64_t started = recording_clock_ms(0); /* 本地接收时限基准。 */
+    unsigned long long received = 0; /* 主线程独占接收计数，不与文件线程直接共享。 */
+    const char *reason = "receiver_exit"; /* 本机主动结束默认不是完整眼镜会话证明。 */
 
-    if (manual && 0 > ble_control(link, 0x30)) { /* ֻ����ȷָ�� manual �������ֶ���ʼ�� */
-        recording_stop(recording, "control_submit_failed", 1); /* �޷��ύʱ�Ի��պ�̨��Դ�� */
-        return -1; /* �ύʧ�ܲ����������ͷ���Դ������ɹ��� */
+    if (manual && 0 > ble_control(link, 0x30)) { /* 只有明确指定 manual 才请求手动开始。 */
+        recording_stop(recording, "control_submit_failed", 1); /* 无法提交时仍回收后台资源。 */
+        return -1; /* 提交失败不能因正常释放资源而报告成功。 */
     }
-    printf("���ڵȴ���Ƶ���˳����������Զ�ֹͣ�۾�¼����\n"); /* ���Ѳ������塣 */
-    while (!stop_requested) { /* Ctrl+C �� SIGTERM ͨ����־�������ա� */
-        if (0 < seconds && (int64_t)seconds * 1000 <= recording_clock_ms(0) - started) { /* ����û�ָ���ı���ʱ�ޡ� */
-            reason = "receiver_time_limit"; /* ��¼�ɱ���ʱ��ضϡ� */
-            break; /* ���������۾�����ֹͣ�� */
+    printf("正在等待音频；退出本机不会自动停止眼镜录音。\n"); /* 提醒操作语义。 */
+    while (!stop_requested) { /* Ctrl+C 或 SIGTERM 通过标志结束接收。 */
+        if (0 < seconds && (int64_t)seconds * 1000 <= recording_clock_ms(0) - started) { /* 检查用户指定的本地时限。 */
+            reason = "receiver_time_limit"; /* 记录由本机时间截断。 */
+            break; /* 不额外向眼镜发送停止。 */
         }
-        if (recording_failed(recording)) { /* ��д�߳�֮��ͨ��ͬ���ӿ�ȡ�ù��ϡ� */
-            reason = "recording_failed"; /* ��������ԭ�� */
-            failed = 1; /* ���ն�Ҳ���뱨��ʧ�ܡ� */
-            break; /* ��������ȡ�޷���������ݡ� */
+        if (recording_failed(recording)) { /* 读写线程之间通过同步接口取得故障。 */
+            reason = "recording_failed"; /* 保留故障原因。 */
+            failed = 1; /* 接收端也必须报告失败。 */
+            break; /* 不继续收取无法保存的数据。 */
         }
-        if (!dbus_connection_read_write_dispatch(link->bus, 0)) { /* �������ƽ����߷��ͺͿ���Ӧ�� */
-            reason = "dbus_disconnected"; /* ϵͳ����ʧЧ�������������� */
-            failed = 1; /* ��¼�����쳣�� */
-            break; /* ����ͳһ��β�� */
+        if (!dbus_connection_read_write_dispatch(link->bus, 0)) { /* 非阻塞推进总线发送和控制应答。 */
+            reason = "dbus_disconnected"; /* 系统总线失效不是正常结束。 */
+            failed = 1; /* 记录连接异常。 */
+            break; /* 进入统一收尾。 */
         }
-        if (0 > ble_control_result(link)) /* ֻ����Ѿ���ɵĿ��ƣ�ʧ�ܲ��Զ��ط��� */
-            failed = 1; /* ���ֽ��գ����������ղ��ܰ�ʧ��������ȫ���ɹ��� */
-        fds[0].fd = link->notify_fd; /* ��Ƶ֪ͨ����Ȩ�Ѿ��� AcquireNotify ȡ�á� */
-        fds[0].events = POLLIN; /* HUP/ERR �� poll �Զ����ء� */
-        fds[1].fd = terminal ? STDIN_FILENO : -1; /* ��̨����ʱ����ѯ���롣 */
-        fds[1].events = POLLIN; /* �����ն˰����ṩ���ơ� */
-        ret = poll(fds, 2, 100); /* �н� I/O �ȴ�����ʱ�����źźͿ���Ӧ�� */
-        if (0 > ret) { /* ��ʵϵͳ�������ź��жϷֿ��� */
-            if (EINTR == errno) /* �ź�ֻҪ��ص�ѭ���ж��˳��� */
-                continue; /* �������������ӹ��ϡ� */
-            perror("poll error"); /* ��ͨϵͳ������ errno�� */
-            reason = "poll_error"; /* ��ȷԪ�����еĽ���ԭ�� */
-            failed = 1; /* ��Ǳ����쳣�� */
-            break; /* ���ڹ����п�ת�� */
+        if (0 > ble_control_result(link)) /* 只检查已经完成的控制，失败不自动重发。 */
+            failed = 1; /* 保持接收，但进程最终不能把失败命令报告成全部成功。 */
+        fds[0].fd = link->notify_fd; /* 音频通知所有权已经由 AcquireNotify 取得。 */
+        fds[0].events = POLLIN; /* HUP/ERR 由 poll 自动返回。 */
+        fds[1].fd = terminal ? STDIN_FILENO : -1; /* 后台运行时不轮询输入。 */
+        fds[1].events = POLLIN; /* 交互终端按行提供控制。 */
+        ret = poll(fds, 2, 100); /* 有界 I/O 等待，及时处理信号和控制应答。 */
+        if (0 > ret) { /* 真实系统错误与信号中断分开。 */
+            if (EINTR == errno) /* 信号只要求回到循环判断退出。 */
+                continue; /* 不把它当成连接故障。 */
+            perror("poll error"); /* 普通系统调用用 errno。 */
+            reason = "poll_error"; /* 明确元数据中的结束原因。 */
+            failed = 1; /* 标记本地异常。 */
+            break; /* 不在故障中空转。 */
         }
-        if (fds[0].revents & POLLNVAL) { /* ��Ч FD �޷�ͨ����ȡ�ſա� */
-            reason = "invalid_notify_fd"; /* ��¼�����������쳣�� */
-            failed = 1; /* �����������ص� poll �Ͽ�ת�� */
-            break; /* ����ͳһ��Դ������ */
+        if (fds[0].revents & POLLNVAL) { /* 无效 FD 无法通过读取排空。 */
+            reason = "invalid_notify_fd"; /* 记录本地描述符异常。 */
+            failed = 1; /* 不在立即返回的 poll 上空转。 */
+            break; /* 交给统一资源清理。 */
         }
-        drained = 0; /* ������δ֤�� socket �Ѷ��ա� */
-        if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) { /* ����ʱҲ�ȶ�ȡ�Ѿ����������֪ͨ�� */
-            for (round = 0; round < 64; round++) { /* ���Ƶ��ִ���������������������˳���顣 */
-                size = recv(link->notify_fd, packet, sizeof(packet), MSG_DONTWAIT | MSG_TRUNC); /* ����ÿ�� SOCK_SEQPACKET �߽硣 */
-                if (0 > size && (EAGAIN == errno || EWOULDBLOCK == errno)) { /* ��ǰ�����Ѷ��ա� */
-                    drained = 1; /* HUP �����ڶ��պ����� */
-                    break; /* ���������¼������� */
+        drained = 0; /* 本轮尚未证明 socket 已读空。 */
+        if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) { /* 断线时也先读取已经到达的完整通知。 */
+            for (round = 0; round < 64; round++) { /* 限制单轮处理量，避免饿死控制与退出检查。 */
+                size = recv(link->notify_fd, packet, sizeof(packet), MSG_DONTWAIT | MSG_TRUNC); /* 保留每条 SOCK_SEQPACKET 边界。 */
+                if (0 > size && (EAGAIN == errno || EWOULDBLOCK == errno)) { /* 当前队列已读空。 */
+                    drained = 1; /* HUP 可以在读空后处理。 */
+                    break; /* 返回其他事件处理。 */
                 }
-                if (0 > size && EINTR == errno) /* ��ǰ recv ���źŴ�ϡ� */
-                    continue; /* ��������δ��ȡ�����ݡ� */
-                if (0 >= size || AUDIO_PACKET_MAX < size) { /* ���ߡ���ʵ����򳬳�֪ͨ�����ܰ��Ϸ������档 */
-                    reason = 0 == size ? "ble_disconnected" : "notify_read_error"; /* ����ʵ�ʽ��չ��ϡ� */
-                    failed = 1; /* ��ǰ����Ƭ�ο��ܱ���ǰ�ضϡ� */
-                    goto out; /* ��������е����������߳���β�� */
+                if (0 > size && EINTR == errno) /* 当前 recv 被信号打断。 */
+                    continue; /* 不跳过尚未读取的数据。 */
+                if (0 >= size || AUDIO_PACKET_MAX < size) { /* 断线、真实错误或超长通知都不能按合法包保存。 */
+                    reason = 0 == size ? "ble_disconnected" : "notify_read_error"; /* 保留实际接收故障。 */
+                    failed = 1; /* 当前接收片段可能被提前截断。 */
+                    goto out; /* 已排入队列的数据仍由线程收尾。 */
                 }
-                if (0 > recording_post(recording, packet, (size_t)size, recording_clock_ms(0), recording_clock_ms(1))) { /* ֻ�������н���С� */
-                    reason = "queue_or_writer_failure"; /* �����кͺ�̨ʧ�ܶ���ȷ��ֹ�� */
-                    failed = 1; /* ����Ĭ��֡��׷�ϡ� */
-                    goto out; /* ��̨�����ѽ��յ���Чǰ׺�� */
+                if (0 > recording_post(recording, packet, (size_t)size, recording_clock_ms(0), recording_clock_ms(1))) { /* 只复制入有界队列。 */
+                    reason = "queue_or_writer_failure"; /* 满队列和后台失败都明确终止。 */
+                    failed = 1; /* 不静默丢帧后追赶。 */
+                    goto out; /* 后台保留已接收的有效前缀。 */
                 }
-                received++; /* ֻͳ���Ѿ��ɹ�Ͷ�ݵ�֪ͨ�� */
-                if (0 == received % 50) /* ÿԼһ�����һ�Σ��������ˢ���� */
-                    printf("��Ͷ����Ƶ֪ͨ��%llu\n", received); /* �ⲻ��ȫ��·�����Ա�֤�� */
+                received++; /* 只统计已经成功投递的通知。 */
+                if (0 == received % 50) /* 每约一秒输出一次，避免逐包刷屏。 */
+                    printf("已投递音频通知：%llu\n", received); /* 这不是全链路完整性保证。 */
             }
         }
-        if (drained && (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL))) { /* ����֪ͨ������ٱ�����·�رա� */
-            reason = "ble_disconnected"; /* �������߶Ͽ���ͬ���۾�ֹͣ�� */
-            failed = 1; /* ����ǰƬ�����Ӳ�����֤�ݡ� */
-            break; /* ��������ƴ����Ƶ�� */
+        if (drained && (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL))) { /* 完整通知读完后再报告链路关闭。 */
+            reason = "ble_disconnected"; /* 不把无线断开等同于眼镜停止。 */
+            failed = 1; /* 给当前片段增加不完整证据。 */
+            break; /* 不跨重连拼接音频。 */
         }
-        if (terminal && (fds[1].revents & (POLLIN | POLLHUP))) { /* ֻ��ȡ���ؽ������롣 */
-            size = read(STDIN_FILENO, input, sizeof(input)); /* ��ԭ�� read ���� stdio Ԥ������ poll ���¼��� */
-            if (0 >= size) { /* EOF ��رս�����ڣ������Կɼ����� */
-                terminal = 0; /* ���� EOF �Ϸ������ѡ� */
-                continue; /* ��ʱ�޻��źž����˳��� */
+        if (terminal && (fds[1].revents & (POLLIN | POLLHUP))) { /* 只读取本地交互输入。 */
+            size = read(STDIN_FILENO, input, sizeof(input)); /* 用原生 read 避免 stdio 预读导致 poll 丢事件。 */
+            if (0 >= size) { /* EOF 后关闭交互入口，接收仍可继续。 */
+                terminal = 0; /* 不在 EOF 上反复唤醒。 */
+                continue; /* 由时限或信号决定退出。 */
             }
-            for (i = 0; i < (size_t)size; i++) { /* һ�� read ���ܺ����������С� */
-                if ('\n' == input[i]) { /* �س����γ����������ı��� */
-                    command[used] = '\0'; /* ���� C �ַ����������� */
-                    if (discard) /* �����в��ܽضϳ���Ч��� */
-                        fprintf(stderr, "�����й���������δ���͡�\n"); /* ��ȷ�����û����б��ܾ��� */
-                    else if (!strcmp(command, "quit")) /* quit ֻ�����������ա� */
-                        goto out; /* ����ʽ���� stop�� */
-                    else if (0 == protocol_control(command, &value)) /* ��ʶ���ĸ���ȷ������ */
-                        ble_control(link, value); /* �첽���󣬺��� poll ����������Ƶ�� */
-                    else if (0 < used) /* ���в���ʾ��������� */
-                        fprintf(stderr, "������ start��stop��auto��standby �� quit��\n"); /* ��ִ�������ı��� */
-                    used = 0; /* ��һ�������ۻ��� */
-                    discard = 0; /* ����������״̬�� */
-                } else if ('\r' != input[i]) { /* �����ն˵� CRLF�� */
-                    if (used + 1 < sizeof(command) && !discard) /* Ϊ NUL Ԥ��һ�ֽڡ� */
-                        command[used++] = input[i]; /* ֻ����������Χ���ַ��� */
-                    else /* ��������ʱ�ܾ����������С� */
-                        discard = 1; /* ���������������� */
+            for (i = 0; i < (size_t)size; i++) { /* 一个 read 可能含多条控制行。 */
+                if ('\n' == input[i]) { /* 回车才形成完整控制文本。 */
+                    command[used] = '\0'; /* 加上 C 字符串结束符。 */
+                    if (discard) /* 超长行不能截断成有效命令。 */
+                        fprintf(stderr, "控制行过长，整行未发送。\n"); /* 明确告诉用户该行被拒绝。 */
+                    else if (!strcmp(command, "quit")) /* quit 只结束本机接收。 */
+                        goto out; /* 不隐式发送 stop。 */
+                    else if (0 == protocol_control(command, &value)) /* 仅识别四个明确操作。 */
+                        ble_control(link, value); /* 异步请求，后续 poll 继续接收音频。 */
+                    else if (0 < used) /* 空行不显示无意义错误。 */
+                        fprintf(stderr, "请输入 start、stop、auto、standby 或 quit。\n"); /* 不执行任意文本。 */
+                    used = 0; /* 下一行重新累积。 */
+                    discard = 0; /* 清除本行溢出状态。 */
+                } else if ('\r' != input[i]) { /* 兼容终端的 CRLF。 */
+                    if (used + 1 < sizeof(command) && !discard) /* 为 NUL 预留一字节。 */
+                        command[used++] = input[i]; /* 只保存容量范围内字符。 */
+                    else /* 容量不足时拒绝整个控制行。 */
+                        discard = 1; /* 不继续增长索引。 */
                 }
             }
         }
     }
 out:
-    close(link->notify_fd); /* ��ֹͣȡ����֪ͨ�������ļ���βʱ���������ߡ� */
-    link->notify_fd = -1; /* ble_close ��Ӧ�ٴιر�ͬһ FD�� */
-    if (0 > recording_stop(recording, reason, 1)) /* ���������˳�ԭ�����ſն��У����ⱻ�����ľ�Ĭ��������� */
-        failed = 1; /* ��̨ʧ�ܲ����������˳�����ʧ�� */
-    return failed ? -1 : 0; /* ����ʾ�������չ����Ƿ������쳣�� */
+    close(link->notify_fd); /* 先停止取得新通知，避免文件收尾时仍有生产者。 */
+    link->notify_fd = -1; /* ble_close 不应再次关闭同一 FD。 */
+    if (0 > recording_stop(recording, reason, 1)) /* 立即发布退出原因，再排空队列，避免被晚到的静默误标正常。 */
+        failed = 1; /* 后台失败不能因正常退出而消失。 */
+    return failed ? -1 : 0; /* 仅表示本机接收过程是否遇到异常。 */
 }
 
 int main(int argc, char **argv)
 {
-    const char *storage = ".", *root = "Recordings", *adapter = "hci0", *address = NULL; /* �û��ɸ��ǵ�·����������� */
-    enum { NONE, HELP, VERSION, CHECK, SCAN, CONNECT } action = NONE; /* ÿ��ִֻ��һ�ֶ�������� */
-    int options = 0, manual = 0, i, next, ret = -1; /* ��������λͼ�����ս���� */
-    unsigned int seconds = 0; /* ����Ĭ����ʱ�ޣ�ɨ��Ĭ����������Ϊʮ�롣 */
-    struct ble_link link = {0}; /* ��ǰ���̶߳�ռ��������Դ�� */
-    struct recording *recording = NULL; /* �ļ��̴߳����ɹ���ŷǿա� */
-    struct sigaction signal_action = {0}, old_int = {0}, old_term = {0}; /* ���沢�ָ�ԭ�źŴ����� */
+    const char *storage = ".", *root = "Recordings", *adapter = "hci0", *address = NULL; /* 用户可覆盖的路径与控制器。 */
+    enum { NONE, HELP, VERSION, CHECK, SCAN, CONNECT } action = NONE; /* 每次只执行一种顶层操作。 */
+    int options = 0, manual = 0, i, next, ret = -1; /* 参数出现位图和最终结果。 */
+    unsigned int seconds = 0; /* 连接默认无时限，扫描默认另行设置为十秒。 */
+    struct ble_link link = {0}; /* 当前主线程独占的蓝牙资源。 */
+    struct recording *recording = NULL; /* 文件线程创建成功后才非空。 */
+    struct sigaction signal_action = {0}, old_int = {0}, old_term = {0}; /* 保存并恢复原信号处理。 */
 
-    link.notify_fd = -1; /* ʧ��·��Ҳ���ܹر�Ĭ��ֵΪ��ı�׼���롣 */
-    for (i = 1; i < argc; i++) { /* ���ּ� argc/argv ����ʽ������ */
-        next = NONE; /* ����Ĭ�ϲ����µĶ�������� */
-        if (!strcmp(argv[i], "--help")) /* ��ʾ���������� */
-            next = HELP; /* �����������������ִ�С� */
-        else if (!strcmp(argv[i], "--version")) /* ��ʾ����汾�� */
-            next = VERSION; /* ������������ */
-        else if (!strcmp(argv[i], "--check")) /* ����ԭ M0 �����ڡ� */
-            next = CHECK; /* ��鲻����¼��Ŀ¼�� */
-        else if (!strcmp(argv[i], "--scan")) /* ��ʽ������ʱɨ�衣 */
-            next = SCAN; /* ���Զ���ѡ�豸�� */
-        else if (!strncmp(argv[i], "--connect=", 10)) { /* ��ȷָ��Ҫ���ӵĵ�ַ�� */
-            next = CONNECT; /* ������ڲ����ڿ�ʼ¼���� */
-            address = argv[i] + 10; /* ���ò����ı�������̬���䡣 */
-        } else if (!strncmp(argv[i], "--storage-path=", 15) && !(options & 1) && argv[i][15]) { /* M0 ·��ֻ��������һ���Ҳ���Ϊ�ա� */
-            storage = argv[i] + 15; /* ��������Ŀ¼·���� */
-            options |= 1; /* ��¼�����ѳ��֡� */
-        } else if (!strncmp(argv[i], "--record-dir=", 13) && !(options & 2) && argv[i][13]) { /* ¼����Ŀ¼����Ϊ�ջ��ظ��� */
-            root = argv[i] + 13; /* ��̨��ʼ��ʱ�ٽ�����Ŀ¼�� */
-            options |= 2; /* ���¼��Ŀ¼������ */
-        } else if (!strncmp(argv[i], "--adapter=", 10) && !(options & 4) && argv[i][10]) { /* ������ֻ����ָ��һ�Ρ� */
-            adapter = argv[i] + 10; /* ������һ����� hci ��ʽ�� */
-            options |= 4; /* ��ǿ����������� */
-        } else if (!strncmp(argv[i], "--seconds=", 10) && !(options & 8) && 0 == parse_seconds(argv[i] + 10, &seconds)) { /* �����������������ޡ� */
-            options |= 8; /* ����Ĭ�������ʽ�㡣 */
-        } else if (!strcmp(argv[i], "--manual") && !manual) { /* ��ʽ��Ȩ���Ӻ󷢳�һ�� start�� */
-            manual = 1; /* ����������ʧ�ܺ���ʽ�ط��� */
-        } else { /* δ֪����ֵ���ظ�ѡ����ڸ����÷���ǰ�ܾ��� */
-            fprintf(stderr, "������Ч���ظ���%s����鿴 --help\n", argv[i]); /* ��ʾ��������λ�á� */
-            return 2; /* ���ֲ��������˳��롣 */
+    link.notify_fd = -1; /* 失败路径也不能关闭默认值为零的标准输入。 */
+    for (i = 1; i < argc; i++) { /* 保持简单 argc/argv 过程式解析。 */
+        next = NONE; /* 本轮默认不是新的顶层操作。 */
+        if (!strcmp(argv[i], "--help")) /* 显示参数帮助。 */
+            next = HELP; /* 先完成整组参数检查再执行。 */
+        else if (!strcmp(argv[i], "--version")) /* 显示程序版本。 */
+            next = VERSION; /* 不触碰蓝牙。 */
+        else if (!strcmp(argv[i], "--check")) /* 保留原 M0 检查入口。 */
+            next = CHECK; /* 检查不创建录音目录。 */
+        else if (!strcmp(argv[i], "--scan")) /* 显式请求限时扫描。 */
+            next = SCAN; /* 不自动挑选设备。 */
+        else if (!strncmp(argv[i], "--connect=", 10)) { /* 精确指定要连接的地址。 */
+            next = CONNECT; /* 连接入口不等于开始录音。 */
+            address = argv[i] + 10; /* 引用参数文本，不动态分配。 */
+        } else if (!strncmp(argv[i], "--storage-path=", 15) && !(options & 1) && argv[i][15]) { /* M0 路径只允许出现一次且不能为空。 */
+            storage = argv[i] + 15; /* 保存已有目录路径。 */
+            options |= 1; /* 记录参数已出现。 */
+        } else if (!strncmp(argv[i], "--record-dir=", 13) && !(options & 2) && argv[i][13]) { /* 录音根目录不能为空或重复。 */
+            root = argv[i] + 13; /* 后台初始化时再建立根目录。 */
+            options |= 2; /* 标记录音目录参数。 */
+        } else if (!strncmp(argv[i], "--adapter=", 10) && !(options & 4) && argv[i][10]) { /* 控制器只允许指定一次。 */
+            adapter = argv[i] + 10; /* 后续进一步检查 hci 格式。 */
+            options |= 4; /* 标记控制器参数。 */
+        } else if (!strncmp(argv[i], "--seconds=", 10) && !(options & 8) && 0 == parse_seconds(argv[i] + 10, &seconds)) { /* 秒数必须完整且有限。 */
+            options |= 8; /* 区分默认零和显式零。 */
+        } else if (!strcmp(argv[i], "--manual") && !manual) { /* 显式授权连接后发出一次 start。 */
+            manual = 1; /* 不在重连或失败后隐式重发。 */
+        } else { /* 未知、空值或重复选项均在副作用发生前拒绝。 */
+            fprintf(stderr, "参数无效或重复：%s；请查看 --help\n", argv[i]); /* 显示具体输入位置。 */
+            return 2; /* 保持参数错误退出码。 */
         }
-        if (NONE != next) { /* �����������㶯���� */
-            if (NONE != action) { /* ������ͬʱ��顢ɨ������ӡ� */
-                fprintf(stderr, "ÿ��ֻ��ѡ��һ��������\n"); /* ��ȷ��ͻ�� */
-                return 2; /* ��ִ���κ��豸������ */
+        if (NONE != next) { /* 本轮遇到顶层动作。 */
+            if (NONE != action) { /* 不允许同时检查、扫描或连接。 */
+                fprintf(stderr, "每次只能选择一个操作。\n"); /* 明确冲突。 */
+                return 2; /* 不执行任何设备操作。 */
             }
-            action = next; /* ����Ψһ������ */
+            action = next; /* 保存唯一动作。 */
         }
     }
     if (((options & 1) && CHECK != action) || ((options & 2 || manual) && CONNECT != action) ||
         ((options & 12) && SCAN != action && CONNECT != action) ||
-        (CONNECT == action && !protocol_address_valid(address))) { /* ���ѡ���붯������ϡ� */
-        fprintf(stderr, "ѡ���������ƥ�䣬�����ӵ�ַ��ʽ����\n"); /* �����ʴ����豸·���� */
-        return 2; /* �������󱣳��޸����á� */
+        (CONNECT == action && !protocol_address_valid(address))) { /* 检查选项与动作的组合。 */
+        fprintf(stderr, "选项与操作不匹配，或连接地址格式错误。\n"); /* 不访问错误设备路径。 */
+        return 2; /* 参数错误保持无副作用。 */
     }
-    if (NONE == action || HELP == action) { /* �޲���Ĭ�ϸ��������� */
-        print_usage(argv[0]); /* ���Զ������κ�ҵ�� */
-        return 0; /* �����ɹ��� */
+    if (NONE == action || HELP == action) { /* 无参数默认给出帮助。 */
+        print_usage(argv[0]); /* 不自动启动任何业务。 */
+        return 0; /* 帮助成功。 */
     }
-    if (VERSION == action) { /* �汾��ѯ������ BlueZ�� */
-        printf("%s %s\n", APP_NAME, APP_VERSION); /* ����ɺ˶Ե������汾�� */
-        return 0; /* ��ѯ�ɹ��� */
+    if (VERSION == action) { /* 版本查询不依赖 BlueZ。 */
+        printf("%s %s\n", APP_NAME, APP_VERSION); /* 输出可核对的软件版本。 */
+        return 0; /* 查询成功。 */
     }
-    if (CHECK == action) /* ֻ����������Բ���ʼ�� BLE�� */
-        return 0 > env_check(storage) ? 1 : 0; /* ���� M0 ��ʧ�����塣 */
-    if (SCAN == action && !(options & 8)) /* ɨ��δָ��ʱ�ޡ� */
-        seconds = 10; /* ʹ����ȷ��ʮ��Ĭ��ֵ�� */
-    if (SCAN == action && 0 == seconds) /* ���������޷���ռ����Դ�� */
-        return 2; /* �û�Ӧ��������ɨ��ʱ���� */
-    signal_action.sa_handler = stop_handler; /* �źŴ�������ֻ���� sig_atomic_t�� */
-    sigemptyset(&signal_action.sa_mask); /* ���������������źš� */
-    if (0 > sigaction(SIGINT, &signal_action, &old_int)) /* ����ԭ Ctrl+C ��Ϊ�� */
-        return 1; /* ��ʼ��ʧ�ܲ��������ӡ� */
-    if (0 > sigaction(SIGTERM, &signal_action, &old_term)) { /* ͬʱ֧���ܿ���ֹ�� */
-        sigaction(SIGINT, &old_int, NULL); /* �����Ѿ����ĵĴ��������� */
-        return 1; /* ����������ʼ��ʱ�˳��� */
+    if (CHECK == action) /* 只读基础检查仍不初始化 BLE。 */
+        return 0 > env_check(storage) ? 1 : 0; /* 保持 M0 的失败语义。 */
+    if (SCAN == action && !(options & 8)) /* 扫描未指定时限。 */
+        seconds = 10; /* 使用明确的十秒默认值。 */
+    if (SCAN == action && 0 == seconds) /* 不允许无限发现占用资源。 */
+        return 2; /* 用户应给出非零扫描时长。 */
+    signal_action.sa_handler = stop_handler; /* 信号处理函数只设置 sig_atomic_t。 */
+    sigemptyset(&signal_action.sa_mask); /* 不额外阻塞其他信号。 */
+    if (0 > sigaction(SIGINT, &signal_action, &old_int)) /* 保存原 Ctrl+C 行为。 */
+        return 1; /* 初始化失败不继续连接。 */
+    if (0 > sigaction(SIGTERM, &signal_action, &old_term)) { /* 同时支持受控终止。 */
+        sigaction(SIGINT, &old_int, NULL); /* 回退已经更改的处理函数。 */
+        return 1; /* 不能完整初始化时退出。 */
     }
-    if (0 > ble_open(&link, adapter)) /* �Ⱥ˶�ϵͳ������������� */
-        goto out; /* �������ʼ�����ӡ� */
-    if (SCAN == action) { /* ɨ�費�����洢�̺߳�Ŀ¼�� */
-        ret = ble_scan(&link, seconds, &stop_requested); /* ִ����ʱ���֡� */
-        goto out; /* չʾ����������� */
+    if (0 > ble_open(&link, adapter)) /* 先核对系统总线与控制器。 */
+        goto out; /* 清理半初始化连接。 */
+    if (SCAN == action) { /* 扫描不创建存储线程和目录。 */
+        ret = ble_scan(&link, seconds, &stop_requested); /* 执行限时发现。 */
+        goto out; /* 展示完结果后结束。 */
     }
-    if (0 > recording_start(&recording, root)) { /* ����׼����֮ǰ�ͽ����н���С� */
-        fprintf(stderr, "¼����̨��ʼ��ʧ�ܣ���鿴��ǰ��Ŀ¼���ڴ�� pthread ����\n"); /* �����̷߳���������ͳ� errno�� */
-        goto out; /* ����û��������ʱ���ġ� */
+    if (0 > recording_start(&recording, root)) { /* 收音准备好之前就建立有界队列。 */
+        fprintf(stderr, "录音后台初始化失败，请查看此前的目录、内存或 pthread 错误。\n"); /* 不把线程返回码误解释成 errno。 */
+        goto out; /* 不在没有消费者时订阅。 */
     }
-    if (0 > ble_connect(&link, address, &stop_requested)) /* ָ���豸��Э�鶼ͨ����Ż�ȡ��֪ͨ FD�� */
-        goto out; /* ��̨��δ�յ�������������Ƭ�Ρ� */
-    ret = receive_loop(&link, recording, seconds, manual); /* ���߳�ֻ������պͿ��ơ� */
-    recording = NULL; /* receive_loop ���ſա�join ���ͷź�̨״̬�� */
+    if (0 > ble_connect(&link, address, &stop_requested)) /* 指定设备和协议都通过后才会取得通知 FD。 */
+        goto out; /* 后台尚未收到包，不创建空片段。 */
+    ret = receive_loop(&link, recording, seconds, manual); /* 主线程只负责接收和控制。 */
+    recording = NULL; /* receive_loop 已排空、join 并释放后台状态。 */
 out:
-    if (0 <= link.notify_fd) { /* ��ʼ��ʧ�ܿ����Ѿ�ȡ��֪ͨ��Դ�� */
-        close(link.notify_fd); /* ��ֹͣ����֪ͨ�� */
-        link.notify_fd = -1; /* ��ֹ˫�عرա� */
+    if (0 <= link.notify_fd) { /* 初始化失败可能已经取得通知资源。 */
+        close(link.notify_fd); /* 先停止生产通知。 */
+        link.notify_fd = -1; /* 防止双重关闭。 */
     }
-    if (NULL != recording) /* ����ѭ��δ����ʱҲҪ���պ�̨�� */
-        recording_stop(recording, "connection_setup_failed", 1); /* ���������������ļ��� */
-    ble_close(&link); /* �����Լ��ķ��֡����ӡ����������ƺ����ߡ� */
-    sigaction(SIGTERM, &old_term, NULL); /* �ָ����뱾����ǰ�Ĵ�����ʽ�� */
-    sigaction(SIGINT, &old_int, NULL); /* ���ճ����ź����á� */
-    return 0 > ret ? 1 : 0; /* ���ڲ�ʧ��ת���ɱ�׼�����˳��롣 */
+    if (NULL != recording) /* 接收循环未运行时也要回收后台。 */
+        recording_stop(recording, "connection_setup_failed", 1); /* 不产生正常结束的假象。 */
+    ble_close(&link); /* 清理自己的发现、连接、待处理控制和总线。 */
+    sigaction(SIGTERM, &old_term, NULL); /* 恢复进入本程序前的处理方式。 */
+    sigaction(SIGINT, &old_int, NULL); /* 回收程序级信号设置。 */
+    return 0 > ret ? 1 : 0; /* 将内部失败转换成标准进程退出码。 */
 }
