@@ -71,8 +71,12 @@ wav=$(find "$test_dir/drop" -name audio.wav -print -quit)
 [ "$(wc -c < "$wav")" -eq 83244 ]
 grep -q '"incomplete": true' "$(dirname "$wav")/metadata.json"
 
-for mode in bad_codec low_mtu no_acquire malformed; do
+for mode in bad_codec low_mtu no_acquire malformed control_error bad_opus; do
     run_capture "$mode" 1
     [ -z "$(find "$test_dir/$mode" -name audio.wav -print -quit)" ]
 done
+pending=$(find "$test_dir/bad_opus" -name audio.wav.pending -print -quit)
+[ -n "$pending" ]
+grep -q '"status": "error"' "$(dirname "$pending")/metadata.json"
+[ -s "$(dirname "$pending")/audio.packets" ]
 printf 'PASS: isolated BlueZ scan, Unix FD/MTU, control, WAV, HUP drain and refusal cases\n'

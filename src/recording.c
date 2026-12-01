@@ -202,7 +202,7 @@ static int open_clip(struct recording *r, const struct received_packet *packet, 
     struct tm local = {0}; /* �����һ������ʱ�̵ı������ڡ� */
     time_t seconds = (time_t)(packet->real_ms / 1000); /* ����ת��Ϊ�����롣 */
     char date[16], stamp[32], parent[PATH_MAX], path[PATH_MAX]; /* �̶��������ں��ļ�·���� */
-    int index, error, length; /* ͬʱ��Ŀ¼��׺��������·�����ȡ� */
+    int index, error, length, result = -1; /* Ĭ��ϵͳ����Opus ��ʼ�����󵥶����֡� */
 
     if (NULL == localtime_r(&seconds, &local)) /* ������Чʱ����ͳ���ʵ���ڡ� */
         return -1; /* ֹͣ����Ƭ�δ����� */
@@ -230,8 +230,11 @@ static int open_clip(struct recording *r, const struct received_packet *packet, 
     r->next_incomplete = 0; /* ��ʾֻת������ǰ��Ƭ�Ρ� */
     r->checkpoint_ms = packet->mono_ms; /* ��ʼһ�����̼����ʱ�� */
     r->decoder = opus_decoder_create(AUDIO_RATE, 1, &error); /* ÿ�ζ��������������������� */
-    if (NULL == r->decoder || OPUS_OK != error) /* �������ʹ�� errno ����� */
+    if (NULL == r->decoder || OPUS_OK != error) { /* �������ʹ�� errno ����� */
+        fprintf(stderr, "opus_decoder_create: %s\n", opus_strerror(error)); /* ֱ������ⷵ�صĴ��� */
+        result = -2; /* ʹ���ڲ���ǣ������ϲ����� perror�� */
         goto fail; /* �����Ѵ�����Ƭ����Դ�� */
+    }
     length = snprintf(path, sizeof(path), "%s/audio.packets", r->clip); /* ����ԭʼ��·����ȡ�����賤�ȡ� */
     if (0 > length || sizeof(path) <= (size_t)length) /* ��ʹ�ñ��ضϵ��ļ����� */
         goto fail; /* ��ֹ�򿪱��ضϵ�·���� */
@@ -256,7 +259,7 @@ fail:
     if (NULL != r->decoder) /* ���ͷųɹ�ȡ�õĿ���� */
         opus_decoder_destroy(r->decoder); /* ʧ��ʱ���ս�����Դ�� */
     r->decoder = NULL; /* �������ָ�롣 */
-    return -1; /* ����ѭ�������̨ʧ�ܡ� */
+    return result; /* ��ϵͳ�Ϳ������ཻ���̴߳����� */
 }
 
 static int process_packet(struct recording *r, const struct received_packet *packet)
@@ -267,7 +270,7 @@ static int process_packet(struct recording *r, const struct received_packet *pac
     opus_int16 pcm[AUDIO_SAMPLES]; /* �̶���С�� 20ms ���뻺������ */
     uint8_t bytes[AUDIO_SAMPLES * 2]; /* ��ʽ����С�� PCM16 ���ݡ� */
     char line[512]; /* ����ԭʼ��ʱ�����ʮ�����Ƹ����� */
-    int length, samples; /* �ı����Ⱥͽ��뷵�ص��������� */
+    int length, samples, ret; /* �ı����ȡ��������ͷֲ���󷵻�ֵ�� */
     size_t i; /* ���ֽ�/����ת���±ꡣ */
 
     if (0 > protocol_audio(packet->data, packet->size, &sequence)) { /* �ȼ��֪ͨ�ṹ��ʱ���� */
@@ -292,8 +295,11 @@ static int process_packet(struct recording *r, const struct received_packet *pac
     if (0 <= r->raw_fd && UINT32_MAX / (AUDIO_SAMPLES * 2U) - 1U <= r->frames) /* �� RIFF �������ǰ��Ƭ�� */
         if (0 > seal_clip(r, "riff_limit", 0)) /* �����ļ�Ҳ���ܽض��������ȡ� */
             return -1; /* ��Ƭʧ��ʱֹͣ�� */
-    if (0 > r->raw_fd && 0 > open_clip(r, packet, sequence)) /* ��һ���Ŵ���������Ƭ��Ŀ¼�� */
-        return -1; /* ����δ��ʼ�����ļ���д�롣 */
+    if (0 > r->raw_fd) { /* ��һ���Ŵ���������Ƭ��Ŀ¼�� */
+        ret = open_clip(r, packet, sequence); /* ������ʼ������ķ��ࡣ */
+        if (0 > ret) /* ��ʼ��ʧ�ܲ���ʹ�ð��Ʒ�ļ��� */
+            return ret; /* �� Opus ������ϵͳ����ֱ𴫵ݡ� */
+    }
     length = snprintf(line, sizeof(line), "%lld %lld ", (long long)packet->real_ms, (long long)packet->mono_ms); /* �������ֽ���ʱ�ӡ� */
     for (i = 0; i < packet->size; i++) /* ��ǰЭ����� 163 �ֽڣ������������Ѹ��ǡ� */
         length += snprintf(line + length, sizeof(line) - (size_t)length, "%02x", packet->data[i]); /* ԭ����������֪ͨ�� */
@@ -303,7 +309,7 @@ static int process_packet(struct recording *r, const struct received_packet *pac
     samples = opus_decode(r->decoder, packet->data + 3, (opus_int32)(packet->size - 3), pcm, AUDIO_SAMPLES, 0); /* ֻ�����յ��İ��������ò�֡�� */
     if (AUDIO_SAMPLES != samples) { /* ����𻵺ͳ��ȱ仯�����ܷ���Ϊ���� WAV�� */
         fprintf(stderr, "Opus ����ʧ�ܻ�������������%s\n", 0 > samples ? opus_strerror(samples) : "sample count"); /* ʹ�� Opus �Լ��Ĵ���ӿڡ� */
-        return -1; /* ԭʼ���� pending �ļ������� */
+        return -2; /* ԭʼ���� pending �ļ��������Ҳ����� errno�� */
     }
     for (i = 0; i < AUDIO_SAMPLES; i++) { /* WAV �̶�ʹ��С�� PCM16�� */
         bytes[i * 2] = (uint8_t)(uint16_t)pcm[i]; /* д��Ͱ�λ�� */
@@ -328,14 +334,20 @@ static void *writer_thread(void *arg)
     struct recording *r = arg; /* �̶߳�ռ�ļ��ͽ���״̬�� */
     struct received_packet packet; /* ���Ӻ�������е�ǰ֪ͨ������ */
     struct timespec deadline = {0}; /* ��������ʹ�õ�������ʱ�䡣 */
-    int ret, stopping, have_packet; /* ͬ������ͱ����Ƿ�ȡ������ */
+    int ret, stopping, have_packet, local_failed; /* ͬ������ͱ���״̬���ա� */
 
     for (;;) { /* ���������н���У�ֱ���رղ��ſա� */
         ret = pthread_mutex_lock(&r->mutex); /* �������к��˳���־�� */
-        if (ret) /* pthread ����ʹ�÷����룬��ʹ�� errno�� */
-            return NULL; /* ͬ��ԭ�ﲻ����ʱ���ܼ������ʹ������С� */
+        if (ret) { /* pthread ����ʹ�÷����룬��ʹ�� errno�� */
+            fprintf(stderr, "pthread_mutex_lock: %s\n", strerror(ret)); /* ����ͬ�����ϡ� */
+            return r; /* �ǿ��߳̽���� join �ܹ�ʶ��ʧ�ܡ� */
+        }
         while (0 == r->count && !r->stopping) { /* �����������Ѻ�������¼�������� */
-            clock_gettime(CLOCK_MONOTONIC, &deadline); /* ��ȡ�����ȴ���׼�� */
+            if (0 > clock_gettime(CLOCK_MONOTONIC, &deadline)) { /* ��ȡ�����ȴ���׼��������� */
+                perror("clock_gettime error"); /* �����þ�ʱ������޽���ٳ�ʱ�� */
+                r->failed = r->stopping = 1; /* �����ڷ���ʧ�ܡ� */
+                break; /* �ͷ��������ʧ�������� */
+            }
             deadline.tv_nsec += 100000000; /* ��ȴ� 100ms���Ա����հ���Ĭ�� */
             if (1000000000 <= deadline.tv_nsec) { /* ���������λ�� */
                 deadline.tv_sec++; /* ����һ�롣 */
@@ -352,14 +364,20 @@ static void *writer_thread(void *arg)
         }
         have_packet = 0 < r->count; /* ������ȡ�ö���״̬���ա� */
         stopping = r->stopping; /* ������ȡ����ֹ״̬�� */
+        local_failed = r->failed; /* ������Ͽ��գ���������ֱ�Ӷ�ȡ������־�� */
         if (have_packet) { /* ������������ʱ�����ſա� */
             packet = r->queue[r->head]; /* ���Ƶ�ǰ����֪ͨ�� */
             r->head = (r->head + 1) % RECORD_QUEUE; /* �����ƽ����±ꡣ */
             r->count--; /* ���ٹ������м����� */
         }
         pthread_mutex_unlock(&r->mutex); /* �ļ�����ǰ�����ͷŶ������� */
+        if (local_failed) /* �ȴ���ʱ��ʧ�ܲ��ܷ���������β�ļ��� */
+            goto fail; /* ��������״̬�� pending ���ݡ� */
         if (have_packet) { /* ��ǰֻ�����Լ��Ѿ����Ƴ��İ��� */
-            if (0 > process_packet(r, &packet)) /* ʵ�ʴ��̻�������ֹͣ��̨�� */
+            ret = process_packet(r, &packet); /* ���շֲ�����ļ��Ϳ�����Լ��Ĵ�����Դ�� */
+            if (-1 == ret) /* ��ͨϵͳ����ʧ�ܲ��� errno�� */
+                perror("recording file I/O error"); /* ������� ENOSPC��Ȩ�޻�ͬ������ */
+            if (0 > ret) /* ʵ�ʴ��̻�������ֹͣ��̨�� */
                 goto fail; /* ��Ǵ��󲢱���ԭʼ�ļ��� */
         } else if (stopping) { /* �ر������Ҷ����ſպ������β�� */
             if (0 > seal_clip(r, r->final_reason, r->final_incomplete)) /* ����ԭ���ɹرշ����������á� */
@@ -474,19 +492,24 @@ int recording_failed(struct recording *r)
 int recording_stop(struct recording *r, const char *reason, int incomplete)
 {
     int failed, ret; /* �����߳̽��������״̬�� */
+    void *thread_result = NULL; /* �����̵߳Ĳ��ɻָ�ͬ�������ǡ� */
 
-    pthread_mutex_lock(&r->mutex); /* �����ڷ����ر�ԭ�����־�� */
+    ret = pthread_mutex_lock(&r->mutex); /* �����ڷ����ر�ԭ�����־�� */
+    if (ret) { /* ͬ��ʧ��ʱ���ܷ��ʿ�������ʹ�õĹ���״̬�� */
+        fprintf(stderr, "recording_stop mutex: %s\n", strerror(ret)); /* ʹ�� pthread �����롣 */
+        return -1; /* ���ͷ��Կ��ܱ��̷߳��ʵ��ڴ档 */
+    }
     snprintf(r->final_reason, sizeof(r->final_reason), "%s", reason); /* ԭ��Ϊ���õ�̶����ڲ��ַ����� */
     r->final_incomplete = incomplete; /* �������쳣����Ϣ�����ļ������ߡ� */
     r->stopping = 1; /* ���ٽ�����֪ͨ�� */
     pthread_cond_signal(&r->cond); /* �����������ſն��С� */
     pthread_mutex_unlock(&r->mutex); /* join ǰ�����ͷ����� */
-    ret = pthread_join(r->thread, NULL); /* �ȴ�Ψһ�ļ���������β�� */
+    ret = pthread_join(r->thread, &thread_result); /* �ȴ�Ψһ�ļ������߲�ȡ��ʧ�ܱ�ǡ� */
     if (ret) { /* �޷�ȷ���߳����˳�ʱ�����ͷ���״̬�� */
         fprintf(stderr, "pthread_join: %s\n", strerror(ret)); /* ��ӡ�������Ӧ�Ĵ��� */
         return -1; /* ����ʹ�ú��ͷš� */
     }
-    failed = r->failed; /* join ���߳��ѽ������ɰ�ȫ��ȡ���ս���� */
+    failed = r->failed || NULL != thread_result; /* join ��ɰ�ȫ��ȡ���ϲ��ϲ��̷߳��ؽ���� */
     pthread_cond_destroy(&r->cond); /* ���յȴ������� */
     pthread_mutex_destroy(&r->mutex); /* ���ջ������� */
     free(r); /* ���ն��к������ġ� */

@@ -394,6 +394,11 @@ static int acquire_audio(struct ble_link *link)
         return -1; /* �ȴ�ʵ�ʰ�˼�������ϡ� */
     }
     dbus_error_init(&error); /* ��������ṹ������ʼ���� */
+    if (!dbus_message_has_signature(reply, "hq")) { /* �ȼ������ǩ�������ⲿ��ȡ�� FD ��ŷ������ʹ��� */
+        fprintf(stderr, "AcquireNotify �ظ�ӦΪ Unix FD �� uint16 MTU��\n"); /* ��ȷ�����ݷ���ֵ�� */
+        dbus_message_unref(reply); /* ��ʱû���������ת���κ� FD�� */
+        return -1; /* ����δ֪����ȡ�Ρ� */
+    }
     if (!dbus_message_get_args(reply, &error, DBUS_TYPE_UNIX_FD, &fd, DBUS_TYPE_UINT16, &mtu, DBUS_TYPE_INVALID)) { /* libdbus ���ص� FD �����ɵ����߹رա� */
         fprintf(stderr, "AcquireNotify �ظ�����%s\n", dbus_error_is_set(&error) ? error.message : "invalid signature"); /* ��ȷ����ֵ�����ݡ� */
         dbus_error_free(&error); /* ���ս������� */

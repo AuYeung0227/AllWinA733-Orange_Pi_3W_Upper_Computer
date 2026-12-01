@@ -87,7 +87,7 @@ static DBusMessage *managed(DBusMessage *request, const char *mode, int connecte
     return reply; /* �ɷ�����ѭ��ͳһ���ͺ��ͷš� */
 }
 
-static void send_audio(int fd, unsigned int count)
+static void send_audio(int fd, unsigned int count, int corrupt)
 {
     OpusEncoder *encoder = NULL; /* ֻ���ɲ��Ծ����� */
     opus_int16 pcm[AUDIO_SAMPLES] = {0}; /* �˹��������������������� */
@@ -100,6 +100,11 @@ static void send_audio(int fd, unsigned int count)
     assert(NULL != encoder && OPUS_OK == error); /* ������������Ч�� */
     size = opus_encode(encoder, pcm, AUDIO_SAMPLES, packet + 3, AUDIO_PACKET_MAX - 3); /* ���ɺϷ� 20ms ���� */
     assert(0 < size); /* ����ʧ�ܲ��ܵ�����ʧ�ܡ� */
+    if (corrupt) { /* �����ʱ����ȷ���ڲ� CBR ���ȷǷ��ĸ��ء� */
+        packet[3] = 0x01; /* ���� 10ms ������֡����ʱ����Ϊ 20ms�� */
+        packet[4] = 0; /* ��֡ CBR ��ʣ�೤��Ϊ�������������ܾ��� */
+        size = 2; /* �����𻵸���������֤��������� */
+    }
     for (i = 0; i < count; i++) { /* �����ɳ����ͻ��˵��� 64 ���Ķ��߻�ѹ�� */
         sequence = (uint16_t)(65530U + i); /* ���� 65535 �� 0 �Ļ��ơ� */
         packet[0] = (uint8_t)sequence; /* ���ŵ��ֽڡ� */
@@ -174,6 +179,11 @@ int main(int argc, char **argv)
                 notify = sockets[1]; /* ��������������ˡ� */
             }
         } else if (dbus_message_is_method_call(request, "org.bluez.GattCharacteristic1", "WriteValue")) { /* ��֤��ʵ������������� */
+            if (!strcmp(mode, "control_error")) { /* ģ�������ѷ������豸�ܾ����ơ� */
+                dbus_message_unref(reply); /* ����ʵ����ظ��滻�ճɹ��ظ��� */
+                reply = dbus_message_new_error(request, "org.bluez.Error.Failed", "test command rejected"); /* �ͻ��˱�����ʾ������ʧ�ܡ� */
+                goto send_reply; /* ��������Ƶ����͵͵��ʧ�ܱ�ɳɹ��� */
+            }
             assert(dbus_message_has_signature(request, "aya{sv}")); /* ����ʹ���ֽ������ѡ���ֵ䡣 */
             assert(dbus_message_iter_init(request, &root)); /* �����������顣 */
             dbus_message_iter_recurse(&root, &bytes); /* ȡ��ʵ�������ֽڡ� */
@@ -189,7 +199,7 @@ int main(int argc, char **argv)
             dbus_message_iter_get_basic(&variant, &type); /* ��ȡ�������͡� */
             assert(!strcmp(type, "request")); /* ������������Ӧ��� */
             assert(0 <= notify); /* ����������ȡ��֪ͨ������ */
-            send_audio(notify, !strcmp(mode, "drop") ? 130 : 3); /* ���� 64 ���Ļ�ѹ������֤ HUP �ſա� */
+            send_audio(notify, !strcmp(mode, "drop") ? 130 : 3, !strcmp(mode, "bad_opus")); /* ͬʱ�������������Ͷ��߻�ѹ�� */
             if (!strcmp(mode, "drop")) { /* ģ�ⷢ�������������ߡ� */
                 close(notify); /* �ÿͻ���ͬʱ�����ɶ��� HUP�� */
                 notify = -1; /* ��������ʱ�ظ��رա� */
@@ -199,6 +209,7 @@ int main(int argc, char **argv)
                    dbus_message_is_method_call(request, "org.bluez.Adapter1", "StartDiscovery") ||
                    dbus_message_is_method_call(request, "org.bluez.Adapter1", "StopDiscovery")); /* δԤ�ڷ���Ӧʹ����ʧ�ܡ� */
         }
+send_reply:
         assert(dbus_connection_send(bus, reply, NULL)); /* ���ظ����͸���ʵ�ͻ��ˡ� */
         dbus_connection_flush(bus); /* ���Է���֤�����ظ���ʱ��� */
         dbus_message_unref(reply); /* ���յ�ǰ�ظ��� */

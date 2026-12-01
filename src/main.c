@@ -82,7 +82,8 @@ static int receive_loop(struct ble_link *link, struct recording *recording, unsi
             failed = 1; /* ��¼�����쳣�� */
             break; /* ����ͳһ��β�� */
         }
-        ble_control_result(link); /* ֻ����Ѿ���ɵĿ��ƣ�ʧ�ܲ��Զ��ط��� */
+        if (0 > ble_control_result(link)) /* ֻ����Ѿ���ɵĿ��ƣ�ʧ�ܲ��Զ��ط��� */
+            failed = 1; /* ���ֽ��գ����������ղ��ܰ�ʧ��������ȫ���ɹ��� */
         fds[0].fd = link->notify_fd; /* ��Ƶ֪ͨ����Ȩ�Ѿ��� AcquireNotify ȡ�á� */
         fds[0].events = POLLIN; /* HUP/ERR �� poll �Զ����ء� */
         fds[1].fd = terminal ? STDIN_FILENO : -1; /* ��̨����ʱ����ѯ���롣 */
@@ -95,6 +96,11 @@ static int receive_loop(struct ble_link *link, struct recording *recording, unsi
             reason = "poll_error"; /* ��ȷԪ�����еĽ���ԭ�� */
             failed = 1; /* ��Ǳ����쳣�� */
             break; /* ���ڹ����п�ת�� */
+        }
+        if (fds[0].revents & POLLNVAL) { /* ��Ч FD �޷�ͨ����ȡ�ſա� */
+            reason = "invalid_notify_fd"; /* ��¼�����������쳣�� */
+            failed = 1; /* �����������ص� poll �Ͽ�ת�� */
+            break; /* ����ͳһ��Դ������ */
         }
         drained = 0; /* ������δ֤�� socket �Ѷ��ա� */
         if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) { /* ����ʱҲ�ȶ�ȡ�Ѿ����������֪ͨ�� */
