@@ -1,0 +1,52 @@
+name: C checks
+
+on:
+  push:
+    paths:
+      - 'src/**'
+      - 'include/**'
+      - 'tests/**'
+      - 'Makefile'
+      - '.gitattributes'
+      - '.github/workflows/c-checks.yml'
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'include/**'
+      - 'tests/**'
+      - 'Makefile'
+      - '.gitattributes'
+      - '.github/workflows/c-checks.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Build and exercise CLI
+        run: make check CFLAGS="-std=c11 -O2 -Werror"
+      - name: Address and undefined behavior checks
+        run: >-
+          make check BUILD_DIR=build/sanitize
+          CFLAGS="-std=c11 -O1 -g -Werror -fsanitize=address,undefined -fno-omit-frame-pointer"
+          LDFLAGS="-fsanitize=address,undefined"
+
+  linux-aarch64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install ARM64 compiler and userspace emulator
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user
+      - name: Build and exercise ARM64 CLI under QEMU
+        run: >-
+          make check CC=aarch64-linux-gnu-gcc BUILD_DIR=build/aarch64
+          CFLAGS="-std=c11 -O2 -Werror"
+          RUNNER="qemu-aarch64 -L /usr/aarch64-linux-gnu"

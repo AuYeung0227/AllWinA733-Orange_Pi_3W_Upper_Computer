@@ -1,7 +1,7 @@
 # 开发计划：AllWinA733（Orange_Pi_3W_Upper_Computer）
 
 日期：2026-12-01（Asia/Shanghai）  
-状态：C 实现规划基线；事实、设计和待板测项目分开记录。
+状态：M0 C 基础工程已实现；事实、设计和待板测项目分开记录。
 
 ## 1. 已确定的开发方向
 
@@ -69,7 +69,7 @@ AllWinA733-Orange_Pi_3W_Upper_Computer/
   build/
 ```
 
-这是规划结构，不表示文件已经实现。M1 只建立实际需要的通信、协议、存储和解码模块；lcd/touch/playback 在 M3 再增加。头文件只暴露必要接口和数据，避免提前创建空框架。
+上表为后续模块规划。当前 M0 只实现 src/main.c、src/env_check.c、include/app.h、include/env_check.h、Makefile 和命令行测试。M1 再建立通信、协议、存储和解码模块；lcd/touch/playback 在 M3 增加，不创建空框架。
 
 ## 3. 硬件与系统基线
 
@@ -242,7 +242,7 @@ git pull 只更新源码，不会自动编译、安装依赖或重启。每次�
 
 前期不要求 Ubuntu 虚拟机，也不要求 Windows 上交叉编译。后续需要工具链时再提供 ARM64 交叉编译配置，不能把 x86_64 虚拟机上通过等同于板测通过。
 
-当前仓库仅文档，上述 make 流程在 M1 提供源码和 Makefile 后才可执行。
+M0 已提供 Makefile，可直接 make、make check 和运行 ./build/smartglass_upper --check。M0 不链接 BLE/Opus 库；目前 --check 只读查询基础环境，不建立连接。操作步骤见 docs/BOARD_SETUP.md，后续依赖在 M1 才增加。
 
 ## 10. 后续语音处理
 
@@ -269,7 +269,12 @@ WAV 完成 → 持久化待处理记录 → 语音切分 → 转写/说话人分
 - [x] 明确纯 BLE 能力与状态边界。
 - [x] 按用户技能改为嵌入式 Linux 用户态 C 路线。
 - [x] 在 README、开发计划和 AGENTS 中记录语言与风格。
-- [ ] 复用代码前完成许可与可公开范围核查。
+- [x] 完成 M0 范围来源核查：基础源码独立编写，上游根目录未见项目级 LICENSE，源码复用暂不准入，详见 docs/PROVENANCE.md。
+- [x] 提供 C 基础入口、只读环境检查、Makefile 和 CLI 行为测试。
+- [x] 完成严格警告下的 Linux ARM64 交叉编译。
+- [ ] 用户在真实香橙派运行 make check 和 --check，记录板端结果。
+
+M0 是可交付基础工程，不包含扫描、连接、录音或屏幕功能。CI 与硬件证据分别记录于 docs/VALIDATION.md。
 
 ### M1：C 无屏幕接收
 

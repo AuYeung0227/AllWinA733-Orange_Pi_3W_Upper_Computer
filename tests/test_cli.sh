@@ -1,0 +1,59 @@
+#!/bin/sh
+# Linux CLI 行为测试；允许在程序前传入 qemu 等测试运行器。
+set -eu
+
+if [ "$#" -eq 0 ]; then
+    set -- ./build/smartglass_upper
+fi
+
+test_dir=$(mktemp -d)
+trap 'rm -rf -- "$test_dir"' 0
+trap 'exit 1' 1 2 15
+output="$test_dir/output"
+count=0
+
+check_status()
+{
+    expected=$1
+    label=$2
+    shift 2
+    set +e
+    "$@" >"$output" 2>&1
+    status=$?
+    set -e
+    if [ "$status" -ne "$expected" ]; then
+        printf 'FAIL: %s (expected %s, got %s)\n' "$label" "$expected" "$status" >&2
+        cat "$output" >&2
+        exit 1
+    fi
+    count=$((count + 1))
+}
+
+check_status 0 "help" "$@" --help
+grep -q -- '--check' "$output"
+check_status 0 "default help" "$@"
+check_status 0 "version" "$@" --version
+grep -q '0.0.1-m0' "$output"
+
+# 错误参数必须失败，不能静默执行或报告成功。
+check_status 2 "unknown option" "$@" --scan
+check_status 2 "conflicting actions" "$@" --version --check
+check_status 2 "empty path" "$@" --check --storage-path=
+check_status 2 "path without check" "$@" --storage-path=.
+check_status 2 "duplicate path" "$@" --check --storage-path=. --storage-path=.
+
+# 路径中的空格和分号必须保持普通参数；环境检查不能创建录音或修改文件。
+storage="$test_dir/space and ; literal"
+mkdir "$storage"
+printf 'keep\n' >"$storage/marker"
+check_status 0 "read-only directory check" "$@" --check "--storage-path=$storage"
+grep -q '^Architecture: ' "$output"
+grep -q '^Storage available: ' "$output"
+[ "$(cat "$storage/marker")" = "keep" ]
+[ "$(find "$storage" -mindepth 1 -maxdepth 1 | wc -l)" -eq 1 ]
+
+check_status 1 "missing directory" "$@" --check "--storage-path=$test_dir/missing"
+[ ! -e "$test_dir/missing" ]
+check_status 1 "regular file rejected" "$@" --check "--storage-path=$storage/marker"
+
+printf 'PASS: %s CLI cases, read-only checks and failure paths\n' "$count"
