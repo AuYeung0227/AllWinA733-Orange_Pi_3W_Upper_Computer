@@ -79,6 +79,7 @@ git clone 是首次下载；git pull 只更新源码；make 编译；make check 
 | 现象 | 处理 |
 |---|---|
 | dbus-1/opus 找不到或头文件缺失 | 安装 pkg-config libdbus-1-dev libopus-dev |
+| GitHub TLS 连接中断 | 重试 git -c http.version=HTTP/1.1 pull --ff-only，网络恢复后再编译 |
 | not a git repository | 先 cd 进入 clone 的项目目录 |
 | 控制器不可用 / NotReady | 查看 bluetoothctl show、systemctl status bluetooth，必要时手动 bluetoothctl power on |
 | 设备已连接或通知被占用 | 先退出其他连接眼镜的软件 |

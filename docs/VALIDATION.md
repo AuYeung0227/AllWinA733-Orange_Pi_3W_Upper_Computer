@@ -4,8 +4,8 @@
 
 ### 软件自动测试：通过
 
-源码基线：c77cd6a56cfc08cdcec02af03d1a31e0d357d511。  
-[GitHub Actions 运行记录](https://github.com/AuYeung0227/AllWinA733-Orange_Pi_3W_Upper_Computer/actions/runs/46671913395)。
+源码基线：102dcf9a383ae57f49c5db0417cf7721e866905e。  
+[GitHub Actions 运行记录](https://github.com/AuYeung0227/AllWinA733-Orange_Pi_3W_Upper_Computer/actions/runs/46674025634)。
 
 linux-x64、linux-arm64 均为 success；每种架构分别运行普通构建和 ASan/UBSan：
 
