@@ -1,0 +1,45 @@
+# Python / build
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info/
+
+# Private runtime data
+Recordings/
+recordings/
+data/
+logs/
+captures/
+*.wav
+*.opus
+*.ogg
+*.pcm
+*.packets
+*.usb.bin
+*.vad.csv
+transcript*.json
+speakers*.json
+*.npy
+*.npz
+
+# Credentials and local settings
+.env
+.env.*
+!.env.example
+secrets/
+credentials/
+config.local.*
+*.log
+*.tmp
+*.pending
+.DS_Store
+Thumbs.db
+
+# Models are acquired separately
+models/
