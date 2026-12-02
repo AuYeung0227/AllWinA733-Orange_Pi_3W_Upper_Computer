@@ -9,7 +9,7 @@
 #include <unistd.h> /* 提供读写、同步及关闭描述符。 */
 #include "archive.h" /* 归档程序和接收程序共用的文件规则。 */
 
-#define ARCHIVE_RESERVE_BYTES (16U * 1024U * 1024U) /* 为系统和其他进程预留 16 MiB。 */
+#define BYTES_PER_MIB UINT64_C(1048576) /* MiB 使用 1024 × 1024 字节。 */
 #define CHECKPOINT_NAME "audio.checkpoint" /* 已落盘的连续 PCM 前缀记录。 */
 #define CHECKPOINT_TEMP "audio.checkpoint.tmp" /* 本片段的检查点暂存文件。 */
 #define RECOVERED_NAME "audio.recovered.wav" /* 单独标识恢复结果，避免与正常录音混淆。 */
@@ -38,20 +38,26 @@ fail:
     return -1; /* 本次没有取得所需锁。 */
 }
 
-int archive_check_space(int fd, uint64_t extra_bytes)
+int archive_check_space(int fd, uint32_t min_free_mib, uint64_t extra_bytes)
 {
     struct statvfs st; /* 通过实际写入目录确定文件系统。 */
-    uint64_t required, blocks; /* 避免直接相乘时溢出。 */
+    uint64_t reserve = BYTES_PER_MIB * min_free_mib; /* 32 位 MiB 扩展到 64 位字节后不会溢出。 */
+    uint64_t reserve_blocks, write_blocks; /* 将保留量和新文件需求分别换成分配块数。 */
 
+    if (0 == min_free_mib) { /* 该参数始终表示正数保留量。 */
+        errno = EINVAL; /* 拒绝调用者无意取消磁盘保护。 */
+        return -1; /* 在空间查询之前结束。 */
+    }
     if (0 > fstatvfs(fd, &st)) /* 统计失败时不能确认可用空间。 */
         return -1; /* 保留系统报告的错误。 */
-    if (0 == st.f_frsize || UINT64_MAX - ARCHIVE_RESERVE_BYTES < extra_bytes) { /* 防止除零和计算溢出。 */
-        errno = EOVERFLOW; /* 文件系统参数或需求大小超范围。 */
+    if (0 == st.f_frsize) { /* 防止使用无效的分配单位。 */
+        errno = EOVERFLOW; /* 文件系统参数超范围。 */
         return -1; /* 不用错误值放行。 */
     }
-    required = extra_bytes + ARCHIVE_RESERVE_BYTES; /* 同时考虑本次写入和安全余量。 */
-    blocks = required / st.f_frsize + (0 != required % st.f_frsize); /* 按文件系统分配单位向上取整。 */
-    if ((uint64_t)st.f_bavail < blocks || (0 != st.f_files && 0 == st.f_favail)) { /* 先看普通用户可用块和索引节点。 */
+    reserve_blocks = reserve / st.f_frsize + (0 != reserve % st.f_frsize); /* 剩余量按实际分配单位向上取整。 */
+    write_blocks = extra_bytes / st.f_frsize + (0 != extra_bytes % st.f_frsize); /* 新文件末尾的部分块也会消耗完整一块。 */
+    if ((uint64_t)st.f_bavail < reserve_blocks || (uint64_t)st.f_bavail - reserve_blocks < write_blocks ||
+        (0 != st.f_files && 0 == st.f_favail)) { /* 先确认能减去保留量，再检查预计写入与索引节点。 */
         errno = ENOSPC; /* 空间不足时不删除旧录音。 */
         return -1; /* 上层停止新的磁盘写入。 */
     }
@@ -235,7 +241,7 @@ static int has_wav(int clip_fd)
     return ENOENT == errno ? 0 : -1; /* 两个目标都不存在时才允许恢复。 */
 }
 
-static int recover_pcm(int clip_fd, int src, uint32_t frames, uint32_t expected_crc)
+static int recover_pcm(int clip_fd, int src, uint32_t frames, uint32_t expected_crc, uint32_t min_free_mib)
 {
     uint8_t bytes[8192], header[ARCHIVE_WAV_HEADER_SIZE]; /* 使用固定缓冲分批复制，内存与录音长短无关。 */
     uint64_t remaining = (uint64_t)frames * ARCHIVE_PCM_FRAME_BYTES; /* 最多复制检查点覆盖的范围。 */
@@ -245,7 +251,7 @@ static int recover_pcm(int clip_fd, int src, uint32_t frames, uint32_t expected_
     unsigned int attempt; /* 有旧暂存文件时最多搜索 32 个名字。 */
     int dst, error, ret = -1; /* 记录输出描述符、错误和最终结果。 */
 
-    if (0 > archive_check_space(clip_fd, remaining + sizeof(header))) /* 恢复需要新文件占用的空间。 */
+    if (0 > archive_check_space(clip_fd, min_free_mib, remaining + sizeof(header))) /* 将完整恢复副本与最低保留量一并检查。 */
         return -1; /* 保留源文件等待释放空间。 */
     for (attempt = 0; attempt < 32; attempt++) { /* 避免上次异常退出或进程号重复导致无法重试。 */
         snprintf(temp, sizeof(temp), ".audio.recover-%ld-%u.tmp", (long)getpid(), attempt); /* 路径固定在该片段内。 */
@@ -297,7 +303,7 @@ out:
     return ret; /* 只将完整的恢复文件当成成功结果。 */
 }
 
-static int recover_clip(int clip_fd, uint32_t *frames)
+static int recover_clip(int clip_fd, uint32_t *frames, uint32_t min_free_mib)
 {
     struct stat st; /* 实际文件长度与类型用于校验边界。 */
     uint32_t crc; /* 由已提交记录读出的 PCM CRC32。 */
@@ -324,7 +330,7 @@ static int recover_clip(int clip_fd, uint32_t *frames)
     if ((uint64_t)st.st_size < ARCHIVE_WAV_HEADER_SIZE + (uint64_t)*frames * ARCHIVE_PCM_FRAME_BYTES) { /* 允许多出未提交尾部，不能缺少检查点覆盖的数据。 */
         errno = EIO; /* 明确提示持久化长度检查失败。 */
     } else if (ARCHIVE_WAV_HEADER_SIZE == lseek(src, ARCHIVE_WAV_HEADER_SIZE, SEEK_SET)) { /* 原头可能部分更新，只使用已提交的 PCM。 */
-        ret = recover_pcm(clip_fd, src, *frames, crc); /* 保留源文件并原子发布已验证的新副本。 */
+        ret = recover_pcm(clip_fd, src, *frames, crc, min_free_mib); /* 确认空间后原子发布经过校验的新副本。 */
     }
     error = errno; /* 关闭源文件前保留之前的错误。 */
     if (0 > close(src) && 0 == ret) /* 对源文件关闭异常也明确报错。 */
@@ -348,7 +354,7 @@ static int name_matches(const char *name, const char *pattern)
     return '\0' == pattern[i] && '\0' == name[i]; /* 整个名称都要匹配。 */
 }
 
-static int recover_day(int root_fd, const char *day, unsigned int *recovered)
+static int recover_day(int root_fd, const char *day, unsigned int *recovered, uint32_t min_free_mib)
 {
     DIR *dir; /* 仅枚举该日期下的片段。 */
     struct dirent *entry; /* readdir 返回的当前名称。 */
@@ -381,9 +387,13 @@ static int recover_day(int root_fd, const char *day, unsigned int *recovered)
             }
             continue; /* 不在无法获得的目录里写任何数据。 */
         }
-        state = recover_clip(clip, &frames); /* 处理单个片段，不影响其他片段的文件。 */
+        state = recover_clip(clip, &frames, min_free_mib); /* 用同一个最低空间设置处理各个片段。 */
         if (0 > state) { /* 保留错误原因与路径，便于用户找到原录音。 */
-            fprintf(stderr, "恢复失败 %s/%s：%s\n", day, entry->d_name, strerror(errno)); /* 不输出录音或包内容。 */
+            int error = errno; /* 诊断输出可能修改 errno，先保存恢复失败原因。 */
+
+            if (ENOSPC == error) /* 空间不足时说明本次使用的保留量。 */
+                fprintf(stderr, "恢复必须保留至少 %u MiB，并为另存的 WAV 留出空间。\n", min_free_mib); /* 可据此核对实际录音分区。 */
+            fprintf(stderr, "恢复失败 %s/%s：%s\n", day, entry->d_name, strerror(error)); /* 不输出录音或包内容。 */
             ret = -1; /* 最终不能将整个恢复请求报告为成功。 */
         } else if (0 < state) { /* 已经发布经过校验的恢复 WAV。 */
             printf("已恢复 %s/%s/%s，%u 帧（中断前缀）。\n", day, entry->d_name, RECOVERED_NAME, frames); /* 明确提示音频不完整。 */
@@ -396,7 +406,7 @@ static int recover_day(int root_fd, const char *day, unsigned int *recovered)
     return ret; /* 该日期内可能恢复了部分录音。 */
 }
 
-int archive_recover(const char *root)
+int archive_recover(const char *root, uint32_t min_free_mib)
 {
     DIR *dir; /* 枚举录音根目录。 */
     struct dirent *entry; /* 当前日期名称。 */
@@ -433,7 +443,8 @@ int archive_recover(const char *root)
             }
             break; /* 已没有可以继续扫描的条目。 */
         }
-        if (name_matches(entry->d_name, "####-##-##") && 0 > recover_day(fd, entry->d_name, &recovered)) { /* 日期匹配后只进入一级片段目录。 */
+        if (name_matches(entry->d_name, "####-##-##") &&
+            0 > recover_day(fd, entry->d_name, &recovered, min_free_mib)) { /* 日期匹配后按同一设置检查各片段。 */
             fprintf(stderr, "日期目录未能全部恢复：%s。\n", entry->d_name); /* 即使无法进入目录也指明位置。 */
             ret = -1; /* 记录失败，仍检查其他日期。 */
         }

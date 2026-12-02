@@ -42,6 +42,7 @@ struct recording {
     uint32_t frames; /* 已成功写入的 20ms 音频帧数。 */
     uint32_t pcm_crc; /* 对完整写入的 PCM 按帧累计 CRC32。 */
     uint32_t segment_frames; /* 每个 WAV 允许的有效帧数上限。 */
+    uint32_t min_free_mib; /* 启动时设置，写入线程按同样的 MiB 保留量检查。 */
     uint16_t previous, first, last; /* 全连接包号和当前片段包号范围。 */
     int have_previous, incomplete, next_incomplete; /* 连续性与跨分段警示。 */
     int64_t started_ms, last_mono, checkpoint_ms; /* 当前片段接收时间和落盘节拍。 */
@@ -54,6 +55,17 @@ int64_t recording_clock_ms(int realtime)
     if (0 > clock_gettime(realtime ? CLOCK_REALTIME : CLOCK_MONOTONIC, &ts)) /* 按用途选择时钟。 */
         return -1; /* 调用者不能把失败当作有效时间零。 */
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000; /* 纳秒转换为毫秒。 */
+}
+
+static int recording_check_space(const struct recording *r, int fd, uint64_t extra_bytes)
+{
+    if (0 == archive_check_space(fd, r->min_free_mib, extra_bytes)) /* 会话内沿用同一个最低保留量。 */
+        return 0; /* 不在正常接收时输出重复的容量消息。 */
+    if (ENOSPC == errno) { /* 日志中同时给出当前使用的阈值。 */
+        fprintf(stderr, "录音必须保留至少 %u MiB。请检查录音分区的剩余空间或索引节点。\n", r->min_free_mib); /* 便于小存储机器定位停止原因。 */
+        errno = ENOSPC; /* 诊断输出后保留空间不足错误。 */
+    }
+    return -1; /* 空间不足或预检查失败均不继续写。 */
 }
 
 static int make_directories(const char *path)
@@ -218,7 +230,8 @@ static int open_clip(struct recording *r, const struct received_packet *packet, 
     if (99999 < index) /* 编号已经耗尽。 */
         return -1; /* 不覆盖旧录音。 */
     r->clip_fd = open(r->clip, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC); /* 把检查点限制在当前新建目录中。 */
-    if (0 > r->clip_fd || 0 > archive_check_space(r->clip_fd, 0) || 0 > sync_day(r, parent)) /* 检查此分区空间并同步父目录层次。 */
+    if (0 > r->clip_fd || 0 > recording_check_space(r, r->clip_fd, ARCHIVE_WAV_HEADER_SIZE) ||
+        0 > sync_day(r, parent)) /* 检查实际片段分区及新 WAV 头所需空间，再同步父目录。 */
         goto fail; /* 当前片段没有开始落盘时也统一释放描述符。 */
     r->frames = 0; /* 新片段样本计数从零开始。 */
     r->pcm_crc = ARCHIVE_CRC_INIT; /* 新片段的 PCM 校验独立累计。 */
@@ -271,7 +284,7 @@ static int process_packet(struct recording *r, const struct received_packet *pac
     opus_int16 pcm[AUDIO_SAMPLES]; /* 固定大小的 20ms 解码缓冲区。 */
     uint8_t bytes[AUDIO_SAMPLES * 2]; /* 显式生成小端 PCM16 数据。 */
     char line[512]; /* 单行原始包时间戳与十六进制副本。 */
-    int length, samples, ret; /* 文本长度、样本数和分层错误返回值。 */
+    int length, samples, ret, checkpoint_due; /* 文本长度、样本数、错误返回值及本帧是否需要提交。 */
     size_t i; /* 逐字节/样本转换下标。 */
 
     if (0 > protocol_audio(packet->data, packet->size, &sequence)) { /* 先检查通知结构和时长。 */
@@ -305,6 +318,9 @@ static int process_packet(struct recording *r, const struct received_packet *pac
     for (i = 0; i < packet->size; i++) /* 当前协议最大 163 字节，缓冲区容量已覆盖。 */
         length += snprintf(line + length, sizeof(line) - (size_t)length, "%02x", packet->data[i]); /* 原样保留整个通知。 */
     line[length++] = '\n'; /* 每条通知使用单独一行。 */
+    checkpoint_due = 0 == r->frames || 1000 <= packet->mono_ms - r->checkpoint_ms; /* 沿用首帧和约每秒一次的检查节拍。 */
+    if (checkpoint_due && 0 > recording_check_space(r, r->clip_fd, (uint64_t)length + sizeof(bytes))) /* 写下一批之前考虑即将增加的原始记录和 PCM。 */
+        return -1; /* 低于阈值或查空间失败时保留上一次已提交的数据。 */
     if (0 > archive_write_all(r->raw_fd, line, (size_t)length)) /* 原始包必须先于转换数据写入。 */
         return -1; /* 磁盘失败时保留未完成文件。 */
     samples = opus_decode(r->decoder, packet->data + 3, (opus_int32)(packet->size - 3), pcm, AUDIO_SAMPLES, 0); /* 只解码收到的包，不启用补帧。 */
@@ -323,9 +339,8 @@ static int process_packet(struct recording *r, const struct received_packet *pac
     r->last = r->previous = sequence; /* 更新当前片段与连接的水位。 */
     r->have_previous = 1; /* 后续通知可以进行包序检查。 */
     r->last_mono = packet->mono_ms; /* 使用接收时间，不使用写盘耗时判断边界。 */
-    if (1 == r->frames || 1000 <= packet->mono_ms - r->checkpoint_ms) { /* 首帧和每约一秒尝试提交检查点。 */
-        if (0 > archive_check_space(r->clip_fd, 0) || 0 > sync_checkpoint(r) ||
-            0 > metadata(r, "receiving", "checkpoint")) /* 先检查余量，再同步数据并更新状态。 */
+    if (checkpoint_due) { /* 写完此前已通过空间检查的一帧后提交检查点。 */
+        if (0 > sync_checkpoint(r) || 0 > metadata(r, "receiving", "checkpoint")) /* 同步数据并更新状态。 */
             return -1; /* 失败立即反馈，不能宣称最多只丢一秒。 */
         r->checkpoint_ms = packet->mono_ms; /* 成功后推进检查点。 */
     }
@@ -413,7 +428,7 @@ fail:
     return NULL; /* 等待主线程 join 回收。 */
 }
 
-int recording_start(struct recording **result, const char *root, uint32_t segment_frames)
+int recording_start(struct recording **result, const char *root, uint32_t segment_frames, uint32_t min_free_mib)
 {
     struct recording *r = NULL; /* 失败前不向调用者暴露半初始化状态。 */
     pthread_condattr_t attr; /* 为条件变量选择单调时钟。 */
@@ -440,9 +455,10 @@ int recording_start(struct recording **result, const char *root, uint32_t segmen
     }
     strcpy(r->root, root); /* 长度已经在前面验证。 */
     r->segment_frames = segment_frames; /* 线程启动后只读取此配置。 */
+    r->min_free_mib = min_free_mib; /* 所有片段沿用同一最低空间阈值。 */
     r->lock_fd = r->clip_fd = r->raw_fd = r->wav_fd = -1; /* 用负数表示尚未取得的资源。 */
     r->root_fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC); /* 固定本次会话访问的根目录。 */
-    if (0 > r->root_fd || 0 > archive_check_space(r->root_fd, 0)) { /* 开始订阅前确认有可用空间。 */
+    if (0 > r->root_fd || 0 > recording_check_space(r, r->root_fd, 0)) { /* 开始订阅前确认录音分区满足配置的余量。 */
         perror("检查录音根目录与可用空间"); /* 明确报告打开失败或 ENOSPC。 */
         goto err_files; /* 此时还没有线程或同步对象。 */
     }

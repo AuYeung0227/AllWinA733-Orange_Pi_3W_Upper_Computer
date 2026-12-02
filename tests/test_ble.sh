@@ -47,7 +47,7 @@ run_capture()
     shift 3
     start_server "$mode"
     set +e
-    "$program" --connect=02:00:00:00:00:01 --seconds=1 "--record-dir=$test_dir/$case_name" "$@" >"$test_dir/$case_name.output" 2>&1
+    "$program" --connect=02:00:00:00:00:01 --seconds=1 --min-free-mib=1 "--record-dir=$test_dir/$case_name" "$@" >"$test_dir/$case_name.output" 2>&1
     status=$?
     set -e
     if [ "$status" -ne "$expected" ]; then

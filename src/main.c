@@ -31,6 +31,7 @@ static void print_usage(const char *program)
     printf("  --capture=on|off              显式更改 OMI 的采集许可，省略时仅查询\n"); /* 不因连接自动开启采集。 */
     printf("  --record-dir=Recordings        接收文件保存根目录\n"); /* 根目录可配置，不写死用户路径。 */
     printf("  --recover [--record-dir=目录]  离线恢复已提交的音频前缀\n"); /* 恢复不会访问蓝牙或修改原始文件。 */
+    printf("  --min-free-mib=%u            接收或恢复时至少保留的空间，单位 MiB\n", ARCHIVE_DEFAULT_MIN_FREE_MIB); /* 默认给录音分区留出系统操作余量。 */
     printf("  --segment-seconds=%u         每个录音片段的有效音频秒数上限\n", RECORDING_DEFAULT_SEGMENT_SECONDS); /* 显示长期收音的换卷阈值。 */
     printf("  --seconds=秒                  连接时限，0 表示等 Ctrl+C\n"); /* 到时只结束本机接收。 */
     printf("  --adapter=hci0                指定蓝牙控制器\n"); /* 多控制器时由用户明确选择。 */
@@ -52,6 +53,21 @@ static int parse_seconds(const char *text, unsigned int *seconds)
         return -1; /* 拒绝截断和溢出。 */
     *seconds = (unsigned int)value; /* 范围验证后再转换。 */
     return 0; /* 数值可以作为时间配置。 */
+}
+
+static int parse_min_free_mib(const char *text, uint32_t *mib)
+{
+    char *end = NULL; /* 用于确认数字后没有多余字符。 */
+    unsigned long long value; /* 先读到宽类型，再校验配置的存储范围。 */
+
+    if ('0' > text[0] || '9' < text[0]) /* 不接受空值、符号和空白前缀。 */
+        return -1; /* 参数错误不能被解释成可用阈值。 */
+    errno = 0; /* strtoull 通过 errno 报告溢出。 */
+    value = strtoull(text, &end, 10); /* 只按十进制读取 MiB 整数。 */
+    if (0 != errno || '\0' != *end || 0 == value || UINT32_MAX < value) /* 明确拒绝关闭保护、超范围和尾随文本。 */
+        return -1; /* 保持原阈值及参数错误退出码。 */
+    *mib = (uint32_t)value; /* 确认能够缩窄到 32 位后再保存。 */
+    return 0; /* 该阈值可用于本次接收或恢复。 */
 }
 
 static void print_control_event(uint8_t value, int ok)
@@ -203,6 +219,7 @@ int main(int argc, char **argv)
     int pair = 0, capture = -1, events = 0; /* 配对和事件须显式开启，负值表示只读取许可。 */
     unsigned int seconds = 0; /* 连接默认无时限，扫描默认另行设置为十秒。 */
     unsigned int segment_seconds = RECORDING_DEFAULT_SEGMENT_SECONDS; /* 片段时长按收到的有效音频累计。 */
+    uint32_t min_free_mib = ARCHIVE_DEFAULT_MIN_FREE_MIB; /* 录音分区默认预留 256 MiB。 */
     struct ble_link link = {0}; /* 当前主线程独占的蓝牙资源。 */
     struct recording *recording = NULL; /* 文件线程创建成功后才非空。 */
     struct sigaction signal_action = {0}, old_int = {0}, old_term = {0}; /* 保存并恢复原信号处理。 */
@@ -247,6 +264,9 @@ int main(int argc, char **argv)
         } else if (!strncmp(argv[i], "--segment-seconds=", 18) && !(options & 16) &&
                    0 == parse_seconds(argv[i] + 18, &segment_seconds) && 0 < segment_seconds) { /* 上限必须是非零的有效秒数。 */
             options |= 16; /* 同一命令不重复设置。 */
+        } else if (!strncmp(argv[i], "--min-free-mib=", 15) && !(options & 32) &&
+                   0 == parse_min_free_mib(argv[i] + 15, &min_free_mib)) { /* 只接受一次有效的最低空间设置。 */
+            options |= 32; /* 标记显式保留量，供操作组合校验。 */
         } else { /* 未知、空值或重复选项均在副作用发生前拒绝。 */
             fprintf(stderr, "参数无效或重复：%s；请查看 --help\n", argv[i]); /* 显示具体输入位置。 */
             return 2; /* 保持参数错误退出码。 */
@@ -260,7 +280,7 @@ int main(int argc, char **argv)
         }
     }
     if (((options & 1) && CHECK != action) || ((options & 16 || manual) && CONNECT != action) ||
-        ((options & 2) && CONNECT != action && RECOVER != action) ||
+        ((options & 34) && CONNECT != action && RECOVER != action) ||
         ((options & 12) && SCAN != action && CONNECT != action) ||
         ((pair || 0 <= capture) && CONNECT != action) || (manual && 0 == capture) ||
         (events && (CONNECT != action || 0 == capture)) ||
@@ -279,7 +299,7 @@ int main(int argc, char **argv)
     if (CHECK == action) /* 只读基础检查仍不初始化 BLE。 */
         return 0 > env_check(storage) ? 1 : 0; /* 保持 M0 的失败语义。 */
     if (RECOVER == action) /* 本地恢复无需连接系统总线。 */
-        return 0 > archive_recover(root) ? 1 : 0; /* 二进制退出状态供启动服务检查。 */
+        return 0 > archive_recover(root, min_free_mib) ? 1 : 0; /* 使用指定余量，退出状态供启动服务检查。 */
     if (SCAN == action && !(options & 8)) /* 扫描未指定时限。 */
         seconds = 10; /* 使用明确的十秒默认值。 */
     if (SCAN == action && 0 == seconds) /* 不允许无限发现占用资源。 */
@@ -298,7 +318,8 @@ int main(int argc, char **argv)
         ret = ble_scan(&link, seconds, &stop_requested); /* 执行限时发现。 */
         goto out; /* 展示完结果后结束。 */
     }
-    if (0 != capture && 0 > recording_start(&recording, root, segment_seconds * (AUDIO_RATE / AUDIO_SAMPLES))) { /* 收音按帧数换卷，撤回许可时无需写盘。 */
+    if (0 != capture && 0 > recording_start(&recording, root, segment_seconds * (AUDIO_RATE / AUDIO_SAMPLES),
+                                            min_free_mib)) { /* 接收才创建目录并检查最低空间。 */
         fprintf(stderr, "录音后台初始化失败，请查看此前的目录、内存或 pthread 错误。\n"); /* 不把线程返回码误解释成 errno。 */
         goto out; /* 不在没有消费者时订阅。 */
     }

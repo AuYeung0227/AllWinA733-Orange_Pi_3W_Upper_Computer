@@ -2,6 +2,7 @@
 #undef NDEBUG /* 测试始终执行断言中的检查和故障注入。 */
 #endif
 #include <assert.h> /* 用断言验证实际文件与退出状态。 */
+#include <errno.h> /* 核对容量检查实际报告的错误码。 */
 #include <fcntl.h> /* 使用只读和读写文件描述符。 */
 #include <signal.h> /* 仅终止本测试启动的子进程。 */
 #include <stdio.h> /* 格式化临时路径和报告通过状态。 */
@@ -15,7 +16,12 @@
 #include "archive.h" /* 被测恢复入口与归档辅助函数。 */
 #include "recording.h" /* 使用实际录音线程生成中断样本。 */
 
-static int low_space; /* 标记本进程是否模拟无可用磁盘块。 */
+#define TEST_BLOCK_BYTES 4096UL /* 注入容量时采用固定的文件系统分配单位。 */
+#define TEST_BLOCKS_PER_MIB 256UL /* 一 MiB 包含 256 个 4 KiB 块。 */
+
+static int mock_space; /* 仅在指定时段用虚拟容量替代真实剩余量。 */
+static fsblkcnt_t mock_free_blocks; /* 合成的普通用户可用块数。 */
+static unsigned int drop_after; /* 归零后从下一次查询开始降低容量。 */
 
 int __real_fstatvfs(int fd, struct statvfs *st); /* 链接器使用真实 libc 接口查询当前测试分区。 */
 
@@ -23,27 +29,39 @@ int __wrap_fstatvfs(int fd, struct statvfs *st)
 {
     int ret = __real_fstatvfs(fd, st); /* 保留真实文件系统单位和其他属性。 */
 
-    if (0 == ret && low_space) /* 只修改明确注入故障的调用。 */
-        st->f_bavail = 0; /* 模拟普通用户不能再分配数据块。 */
+    if (0 == ret && mock_space) { /* 只修改明确使用合成容量的调用。 */
+        st->f_frsize = TEST_BLOCK_BYTES; /* 固定分配单位，方便验证精确边界。 */
+        st->f_bavail = mock_free_blocks; /* 模拟当前查询看到的可用块数。 */
+        st->f_files = st->f_favail = 1; /* 排除文件索引节点数量对容量用例的干扰。 */
+        if (0 < drop_after && 0 == --drop_after) /* 仍让当前检查使用原值。 */
+            mock_free_blocks -= TEST_BLOCKS_PER_MIB; /* 在下次周期检查前模拟空间被其他进程占用。 */
+    }
     return ret; /* 不占用实际磁盘空间。 */
 }
 
-static void write_until_interrupted(const char *root, int stop_fd, int64_t real)
+static int encode_packet(uint8_t *packet)
 {
-    struct recording *recording = NULL; /* 使用正式的接收队列和文件线程。 */
     OpusEncoder *encoder; /* 仅编码合成 PCM。 */
     opus_int16 pcm[AUDIO_SAMPLES] = {0}; /* 单帧人工静音。 */
-    uint8_t packet[AUDIO_PACKET_MAX] = {0}; /* 音频通知含三字节前缀。 */
-    int64_t mono = recording_clock_ms(0); /* 用单调时钟保持连续帧在同一段内。 */
-    int error, length, i; /* 编码结果与通知帧下标。 */
-    char stop; /* 父进程失败或结束时读管道会返回。 */
+    int error, length; /* 编码器状态与包体长度。 */
 
     encoder = opus_encoder_create(AUDIO_RATE, 1, OPUS_APPLICATION_VOIP, &error); /* 生成和录音入口匹配的编码。 */
     assert(NULL != encoder && OPUS_OK == error); /* 编码器创建成功后才产生样本。 */
     length = opus_encode(encoder, pcm, AUDIO_SAMPLES, packet + 3, AUDIO_PACKET_MAX - 3); /* 正好生成 20 ms 的 Opus。 */
     assert(0 < length); /* 编码失败不能代替写入线程测试。 */
     opus_encoder_destroy(encoder); /* 同一测试包体随后重复用来构造连续序列。 */
-    assert(0 == recording_start(&recording, root, 100)); /* 整个测试只需建立一个片段。 */
+    return length; /* 调用者另行填入序列号和三个包头字节。 */
+}
+
+static void write_until_interrupted(const char *root, int stop_fd, int64_t real)
+{
+    struct recording *recording = NULL; /* 使用正式的接收队列和文件线程。 */
+    uint8_t packet[AUDIO_PACKET_MAX] = {0}; /* 音频通知含三字节前缀。 */
+    int64_t mono = recording_clock_ms(0); /* 用单调时钟保持连续帧在同一段内。 */
+    int length = encode_packet(packet), i; /* 只用一个包体模拟多个连续通知。 */
+    char stop; /* 父进程失败或结束时读管道会返回。 */
+
+    assert(0 == recording_start(&recording, root, 100, 1)); /* 临时测试不要求本机分区有默认 256 MiB 余量。 */
     for (i = 0; i < 3; i++) { /* 首帧提交后另写两帧未提交的尾部。 */
         packet[0] = (uint8_t)i; /* 产生递增的低位序列号。 */
         assert(0 == recording_post(recording, packet, (size_t)length + 3, mono + i * 20, real)); /* 投递各帧至实际文件线程。 */
@@ -66,6 +84,33 @@ static void clip_path(char *result, size_t capacity, const char *root, const cha
     assert(0 < length && (size_t)length < capacity); /* 路径完整时才访问文件。 */
 }
 
+static void verify_periodic_reserve(const char *root, int64_t now)
+{
+    struct recording *recording = NULL; /* 使用实际文件线程测试运行中的容量检查。 */
+    uint8_t packet[AUDIO_PACKET_MAX] = {0}; /* 以合法的合成 Opus 作为输入。 */
+    char path[4096], pending[4096]; /* 一个独立归档目录与预期未完成文件。 */
+    struct stat st; /* 通过实际 PCM 文件大小判断第二帧是否已写入。 */
+    int64_t mono = recording_clock_ms(0); /* 确保第二帧触发下一次周期检查。 */
+    int length, size = encode_packet(packet); /* 保存要传递的路径长度和有效包体大小。 */
+
+    length = snprintf(path, sizeof(path), "%s/capacity-periodic", root); /* 与中断恢复用例的日期目录隔离。 */
+    assert(0 < length && (size_t)length < sizeof(path)); /* 测试目录名不能截断。 */
+    mock_space = 1; /* 不占用真实存储即可模拟容量变化。 */
+    mock_free_blocks = 2 * TEST_BLOCKS_PER_MIB + 1; /* 初始满足 2 MiB 余量和一块写入空间。 */
+    drop_after = 3; /* 通过根目录、片段和第一帧检查后再降低容量。 */
+    assert(0 == recording_start(&recording, path, 100, 2)); /* 启动时真实保留量计算可通过。 */
+    assert(0 == recording_post(recording, packet, (size_t)size + 3, mono, now)); /* 首帧先写入并提交检查点。 */
+    packet[0] = 1; /* 第二帧的序号与第一帧连续。 */
+    assert(0 == recording_post(recording, packet, (size_t)size + 3, mono + 1000, now)); /* 等效于到达下一次周期检查。 */
+    assert(0 > recording_stop(recording, "test_end", 1)); /* 空间跌破门槛时必须返回失败。 */
+    assert(0 == drop_after); /* 确认已经经过预定的检查点。 */
+    clip_path(pending, sizeof(pending), path, "audio.wav.pending", now); /* 核对异常保留的原始 WAV。 */
+    assert(0 == stat(pending, &st) &&
+           (off_t)(ARCHIVE_WAV_HEADER_SIZE + ARCHIVE_PCM_FRAME_BYTES) == st.st_size); /* 在第二帧写盘前停止，留下第一帧。 */
+    assert(0 == archive_recover(path, 1)); /* 以更小且明确的 1 MiB 门槛可以恢复已同步首帧。 */
+    mock_space = 0; /* 恢复真实容量统计，供后续用例使用。 */
+}
+
 int main(int argc, char **argv)
 {
     char pending[4096], checkpoint[4096], recovered[4096]; /* 仅访问测试使用的片段。 */
@@ -80,9 +125,14 @@ int main(int argc, char **argv)
 
     assert(2 == argc && 0 < now); /* 使用测试脚本提供的临时根目录。 */
     assert((uint32_t)~archive_crc32(ARCHIVE_CRC_INIT, "123456789", 9) == UINT32_C(0xcbf43926)); /* 用标准向量验证校验算法。 */
-    low_space = 1; /* 在真正写入前注入空间不足。 */
-    assert(0 > recording_start(&recording, argv[1], 100) && NULL == recording); /* 启动防护不产生片段。 */
-    low_space = 0; /* 后续录音在正常可用空间下进行。 */
+    mock_space = 1; /* 在真正写入前注入有明确边界的固定余量。 */
+    mock_free_blocks = TEST_BLOCKS_PER_MIB; /* 注入普通用户恰好可用一 MiB。 */
+    assert(0 > recording_start(&recording, argv[1], 100, 2) && NULL == recording); /* 启动检查采用指定的两 MiB。 */
+    fd = open(argv[1], O_RDONLY | O_DIRECTORY | O_CLOEXEC); /* 容量边界测试使用实际临时目录描述符。 */
+    assert(0 <= fd && 0 == archive_check_space(fd, 1, 0)); /* 等于保留量时可通过只读容量检查。 */
+    assert(0 > archive_check_space(fd, 1, 1) && ENOSPC == errno); /* 需要额外写一个字节也至少要再有一块。 */
+    assert(0 == close(fd)); /* 回收容量测试的目录描述符。 */
+    verify_periodic_reserve(argv[1], now); /* 独立验证录音执行过程的余量下降。 */
     assert(0 == pipe(hold)); /* 父进程若退出，子进程不会无限等待。 */
     writer = fork(); /* 模拟可被中断的独立录音进程。 */
     assert(0 <= writer); /* 创建失败时不发任何进程信号。 */
@@ -100,7 +150,7 @@ int main(int argc, char **argv)
             break; /* 第一帧已确认同步，另外两帧仍未提交。 */
         nanosleep(&delay, NULL); /* 等待写入线程推进。 */
     }
-    assert(i < 500 && 0 > archive_recover(argv[1])); /* 活跃录音持锁时禁止恢复。 */
+    assert(i < 500 && 0 > archive_recover(argv[1], 1)); /* 活跃录音持锁时禁止恢复。 */
     assert(0 > access(recovered, F_OK)); /* 不触碰仍在使用的片段。 */
     assert(0 == kill(writer, SIGKILL)); /* 仅终止本测试子进程，模拟无正常结束。 */
     assert(writer == waitpid(writer, &state, 0) && WIFSIGNALED(state) && SIGKILL == WTERMSIG(state)); /* 确认真正发生进程中断。 */
@@ -110,12 +160,14 @@ int main(int argc, char **argv)
     assert((ssize_t)sizeof(original) == pread(fd, original, sizeof(original), sizeof(header))); /* 记住全部源 PCM 的实际内容。 */
     altered = (uint8_t)(original[0] ^ 1U); /* 只改变一个已提交字节。 */
     assert(1 == pwrite(fd, &altered, 1, sizeof(header))); /* 模拟存储损坏。 */
-    assert(0 > archive_recover(argv[1]) && 0 > access(recovered, F_OK)); /* 校验失败不能公开输出。 */
+    assert(0 > archive_recover(argv[1], 1) && 0 > access(recovered, F_OK)); /* 校验失败不能公开输出。 */
     assert(1 == pwrite(fd, original, 1, sizeof(header)) && 0 == close(fd)); /* 恢复测试合成数据，测试正常路径。 */
-    low_space = 1; /* 已提交的前缀不应因为磁盘满而修改源文件。 */
-    assert(0 > archive_recover(argv[1]) && 0 > access(recovered, F_OK)); /* 无空间时明确失败并保留源文件。 */
-    low_space = 0; /* 恢复正常磁盘状态。 */
-    assert(0 == archive_recover(argv[1])); /* 重新读取检查点并发布经过校验的数据。 */
+    mock_space = 1; /* 已提交的前缀不应因为磁盘满而修改源文件。 */
+    mock_free_blocks = TEST_BLOCKS_PER_MIB; /* 恰好有指定保留量，没有恢复副本可用的块。 */
+    assert(0 > archive_recover(argv[1], 1) && 0 > access(recovered, F_OK)); /* 恢复也要为新 WAV 预留容量。 */
+    mock_free_blocks++; /* 添加一块空间，足以保存一帧恢复 WAV。 */
+    assert(0 == archive_recover(argv[1], 1)); /* 重新读取检查点并发布经过校验的数据。 */
+    mock_space = 0; /* 后续查验使用真实容量，没有占满系统盘。 */
     assert(0 == stat(pending, &after) && before.st_size == after.st_size); /* 原 pending 没有被缩短或移走。 */
     fd = open(recovered, O_RDONLY | O_CLOEXEC); /* 检查最终普通 WAV 的内容。 */
     assert(0 <= fd && 0 == fstat(fd, &before)); /* 读出已发布文件的大小和 inode。 */
@@ -125,7 +177,7 @@ int main(int argc, char **argv)
     assert(0 == memcmp(header, expected, sizeof(header))); /* 确认新的 WAV 头可播放。 */
     assert((ssize_t)sizeof(result) == read(fd, result, sizeof(result)) && 0 == memcmp(original, result, sizeof(result))); /* 恢复内容与原首帧一致。 */
     assert(0 == close(fd)); /* 完成验证后释放 WAV 句柄。 */
-    assert(0 == archive_recover(argv[1]) && 0 == stat(recovered, &after) && before.st_ino == after.st_ino); /* 重复运行不替换先前恢复结果。 */
+    assert(0 == archive_recover(argv[1], 1) && 0 == stat(recovered, &after) && before.st_ino == after.st_ino); /* 重复运行不替换先前恢复结果。 */
     puts("PASS: durable recovery, CRC error, active archive lock and low-space safeguards"); /* 汇报关键保障均已执行。 */
     return 0; /* 全部归档测试通过。 */
 }
