@@ -50,6 +50,9 @@ check_status 2 "zero scan duration" "$@" --scan --seconds=0
 check_status 2 "manual without connect" "$@" --manual
 check_status 2 "record directory without connect" "$@" --record-dir=records
 check_status 2 "duplicate duration" "$@" --scan --seconds=1 --seconds=2
+check_status 2 "segment limit without connect" "$@" --scan --segment-seconds=5
+check_status 2 "zero segment duration" "$@" --connect=02:00:00:00:00:01 --segment-seconds=0
+check_status 2 "duplicate segment duration" "$@" --connect=02:00:00:00:00:01 --segment-seconds=1 --segment-seconds=2
 
 # 路径中的空格和分号必须保持普通参数；环境检查不能创建录音或修改文件。
 storage="$test_dir/space and ; literal"
