@@ -302,6 +302,7 @@ M0 是可交付基础工程，不包含扫描、连接、录音或屏幕功能�
 
 ### M3：C 图形界面
 
+- [x] 板端 ARM64 编译通过。当前镜像可读 DRM/KMS 的 HDMI 连接状态和模式，未接屏时显示 `disconnected`。FrameBuffer 绘图通过板上模拟显存测试。
 - [ ] 实际显示节点、映射、像素格式和 1024×600 输出验证通过。
 - [ ] 触摸或其他实际输入设备可完成主要操作。
 - [ ] 中文显示、列表和日志刷新不会阻塞接收。
@@ -343,3 +344,4 @@ M0 是可交付基础工程，不包含扫描、连接、录音或屏幕功能�
 - [Linux Input 文档](https://docs.kernel.org/input/)
 - [FreeType](https://freetype.org/freetype2/docs/)
 - [ALSA C API](https://www.alsa-project.org/alsa-doc/alsa-lib/)
+

@@ -90,7 +90,22 @@ git clone 是首次下载；git pull 只更新源码；make 编译；make check 
 | Exec format error | 在板端重新编译 Linux ARM64 程序 |
 | audio.wav.pending / status=error | 说明尚未正常完成，保留原始数据，不手动改名伪装成功 |
 
-## 6. 换到其他 C 项目时
+## 6. 检查显示接口
+
+显示工具单独构建。先接好 HDMI 和触摸屏的 USB 数据线，再运行查询命令。
+
+```bash
+sudo apt install -y libdrm-dev
+make screen
+make check-screen
+./build/smartglass_screen --check --drm=/dev/dri/card0
+```
+
+`HDMI-A-1` 应报告 `connected`。确认模式列表是否包含 `1024x600`。若使用另一镜像或板卡，先通过 `ls /sys/class/drm` 确认 HDMI 连接器所属的卡，再填写路径。
+
+有 `/dev/fb0` 的系统也可以执行 `./build/smartglass_screen --check --fb=/dev/fb0`。需要显示测试图时改用 `--pattern`，程序会覆盖 FrameBuffer 当前可见区域。DRM/KMS 目前提供只读诊断。
+
+## 7. 换到其他 C 项目时
 
 通用流程：**安装项目依赖 → clone/pull → 构建 → 测试 → 运行。**
 
