@@ -95,7 +95,7 @@ git clone 是首次下载；git pull 只更新源码；make 编译；make check 
 显示工具单独构建。先接好 HDMI 和触摸屏的 USB 数据线，再运行查询命令。
 
 ```bash
-sudo apt install -y libdrm-dev
+sudo apt install -y libdrm-dev libfreetype-dev fonts-wqy-zenhei
 make screen
 make check-screen
 ./build/smartglass_screen --check --drm=/dev/dri/card0
@@ -106,6 +106,19 @@ make check-screen
 DRM 检测到已接的 HDMI 后，可在空闲输出上运行 `./build/smartglass_screen --pattern --drm=/dev/dri/card0`。程序优先使用屏幕报告的 1024×600 模式，显示色条八秒后释放输出，也可按 Ctrl+C 提前结束。已经被桌面或其他程序占用的 HDMI 会提示错误。
 
 有 `/dev/fb0` 的系统也可以执行 `./build/smartglass_screen --check --fb=/dev/fb0`。需要显示测试图时改用 `--pattern`，程序会覆盖 FrameBuffer 当前可见区域。
+
+### 录音列表和离屏预览
+
+`Recordings` 是接收程序的默认录音目录。列表按文件名显示最近 64 条完整 WAV，每页五条。还在接收的文件、格式错误的 WAV 和链接会跳过。
+
+```bash
+./build/smartglass_screen --preview=recordings-preview.ppm --record-dir=Recordings
+./build/smartglass_screen --panel --drm=/dev/dri/card0 --record-dir=Recordings
+```
+
+预览输出为 1024×600 的 PPM 文件。再次预览请使用新的输出文件名。实际显示时，终端输入 `p`、`n`、`r`、`q` 后回车，分别翻到上一页、下一页、刷新或退出。
+
+如果识别出 USB 触摸节点，在 `--panel` 命令中加上 `--touch=/dev/input/eventN`，其中 `eventN` 换成系统报告的节点。当前按屏幕横向正常方向处理单指输入。
 
 ## 7. 换到其他 C 项目时
 

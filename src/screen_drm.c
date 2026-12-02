@@ -10,6 +10,7 @@
 #include <xf86drm.h> /* 查询驱动支持的显示缓冲能力。 */
 #include <xf86drmMode.h> /* 枚举连接器和当前显示模式。 */
 #include "screen_drm.h" /* 声明本模块的查询入口。 */
+#include "screen_panel.h" /* 使用同一显存路径绘制录音界面。 */
 
 int screen_drm_check(const char *path)
 {
@@ -171,7 +172,7 @@ static void screen_drm_draw(uint32_t *pixels, uint32_t pitch, unsigned int width
     }
 }
 
-int screen_drm_pattern(const char *path, const volatile sig_atomic_t *stop)
+int screen_drm_run(const char *path, const volatile sig_atomic_t *stop, struct screen_panel *panel)
 {
     drmModeRes *resources = NULL; /* 设备资源列表。 */
     drmModeConnector *connector = NULL; /* 已确定的 HDMI 接口。 */
@@ -230,7 +231,10 @@ int screen_drm_pattern(const char *path, const volatile sig_atomic_t *stop)
         perror("mmap DRM"); /* 输出系统错误。 */
         goto out; /* 回收已取得的显示缓冲。 */
     }
-    screen_drm_draw(base, dumb.pitch, dumb.width, dumb.height); /* 先绘制完整画面，再提交输出。 */
+    if (NULL == panel) /* 测试图模式不需要加载字体或扫描录音。 */
+        screen_drm_draw(base, dumb.pitch, dumb.width, dumb.height); /* 在提交输出前生成色条。 */
+    else /* 界面复用同一个已检查的显示缓冲。 */
+        screen_panel_paint(panel, base, dumb.pitch, dumb.width, dumb.height); /* 先画初始界面，避免输出空画面。 */
     handles[0] = dumb.handle; /* 第一平面使用已创建的缓冲。 */
     pitches[0] = dumb.pitch; /* 告知内核实际每行字节数。 */
     if (0 != drmModeAddFB2(fd, dumb.width, dumb.height, DRM_FORMAT_XRGB8888, handles, pitches, offsets, &fb, 0)) { /* 创建当前模式的扫描缓冲。 */
@@ -244,6 +248,10 @@ int screen_drm_pattern(const char *path, const volatile sig_atomic_t *stop)
         goto out; /* 发生错误时清理本进程缓冲。 */
     }
     enabled = 1; /* 收尾时只禁用自己刚启用的输出。 */
+    if (NULL != panel) { /* 界面显示后进入输入处理循环。 */
+        ret = screen_panel_loop(panel, base, dumb.pitch, dumb.width, dumb.height, stop); /* 直到用户退出或设备出错。 */
+        goto out; /* 界面和色条共用原来的释放顺序。 */
+    }
     printf("HDMI 测试图 %ux%u @ %u Hz，八秒后退出。\n", dumb.width, dumb.height, mode->vrefresh); /* 汇报已提交的输出模式。 */
     fflush(stdout); /* 经 SSH 调用时立即显示结果。 */
     while (!*stop && 0 > nanosleep(&remaining, &remaining)) { /* 用户可用 Ctrl+C 提前结束。 */
