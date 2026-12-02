@@ -15,6 +15,7 @@
 
 #define RECORD_QUEUE 512 /* 最多约 10.24 秒通知；满时停止并明确报错。 */
 #define SILENCE_MS 2000 /* 无包两秒仅推断传输边界，不代表一句话结束。 */
+#define WAV_MAX_FRAMES ((UINT32_MAX - 36U) / (AUDIO_SAMPLES * 2U)) /* RIFF 的 32 位长度包含 36 字节开销。 */
 
 struct received_packet {
     uint8_t data[AUDIO_PACKET_MAX]; /* 保存通知副本，不共享接收缓冲区指针。 */
@@ -37,6 +38,7 @@ struct recording {
     int raw_fd, wav_fd; /* 仅写入线程使用，-1 表示未打开。 */
     OpusDecoder *decoder; /* 每个连续片段使用独立的解码状态。 */
     uint32_t frames; /* 已成功写入的 20ms 音频帧数。 */
+    uint32_t segment_frames; /* 每个 WAV 允许的有效帧数上限。 */
     uint16_t previous, first, last; /* 全连接包号和当前片段包号范围。 */
     int have_previous, incomplete, next_incomplete; /* 连续性与跨分段警示。 */
     int64_t started_ms, last_mono, checkpoint_ms; /* 当前片段接收时间和落盘节拍。 */
@@ -292,8 +294,8 @@ static int process_packet(struct recording *r, const struct received_packet *pac
                 return 0; /* 不更新前序包号，等待新的前进包。 */
         }
     }
-    if (0 <= r->raw_fd && UINT32_MAX / (AUDIO_SAMPLES * 2U) - 1U <= r->frames) /* 在 RIFF 长度溢出前换片。 */
-        if (0 > seal_clip(r, "riff_limit", 0)) /* 超长文件也不能截断整数长度。 */
+    if (0 <= r->raw_fd && r->segment_frames <= r->frames) /* 包序仍连续，但旧卷已经到达时长上限。 */
+        if (0 > seal_clip(r, "segment_limit", 0)) /* 正常换卷不是丢包或接收中断。 */
             return -1; /* 换片失败时停止。 */
     if (0 > r->raw_fd) { /* 第一包才创建日期与片段目录。 */
         ret = open_clip(r, packet, sequence); /* 保留初始化错误的分类。 */
@@ -407,13 +409,17 @@ fail:
     return NULL; /* 等待主线程 join 回收。 */
 }
 
-int recording_start(struct recording **result, const char *root)
+int recording_start(struct recording **result, const char *root, uint32_t segment_frames)
 {
     struct recording *r = NULL; /* 失败前不向调用者暴露半初始化状态。 */
     pthread_condattr_t attr; /* 为条件变量选择单调时钟。 */
     int ret; /* pthread 返回的错误码。 */
 
     *result = NULL; /* 确保失败时调用者没有无效指针。 */
+    if (0 == segment_frames || WAV_MAX_FRAMES < segment_frames) { /* 在进入线程前核对 RIFF 长度可表示。 */
+        fprintf(stderr, "录音片段帧数上限超出 WAV 支持范围。\n"); /* 报告具体配置错误。 */
+        return -1; /* 不创建目录或启动文件线程。 */
+    }
     if (PATH_MAX - 96 <= strlen(root)) { /* 为日期、片段编号和文件名保留空间。 */
         errno = ENAMETOOLONG; /* 解释失败原因。 */
         perror("recording root path error"); /* 系统类型错误在发生处输出。 */
@@ -429,6 +435,7 @@ int recording_start(struct recording **result, const char *root)
         return -1; /* 不建立没有队列的线程。 */
     }
     strcpy(r->root, root); /* 长度已经在前面验证。 */
+    r->segment_frames = segment_frames; /* 线程启动后只读取此配置。 */
     r->raw_fd = r->wav_fd = -1; /* -1 表示尚未打开片段文件。 */
     ret = pthread_mutex_init(&r->mutex, NULL); /* 初始化短临界区互斥锁。 */
     if (ret) /* 检查原生线程接口返回值。 */

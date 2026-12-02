@@ -43,17 +43,20 @@ run_capture()
 {
     mode=$1
     expected=$2
+    case_name=$3
+    shift 3
     start_server "$mode"
     set +e
-    "$program" --connect=02:00:00:00:00:01 --manual --seconds=1 "--record-dir=$test_dir/$mode" >"$test_dir/$mode.output" 2>&1
+    "$program" --connect=02:00:00:00:00:01 --manual --seconds=1 "--record-dir=$test_dir/$case_name" "$@" >"$test_dir/$case_name.output" 2>&1
     status=$?
     set -e
     if [ "$status" -ne "$expected" ]; then
-        cat "$test_dir/$mode.output" >&2
+        cat "$test_dir/$case_name.output" >&2
         cat "$test_dir/$mode.server" >&2
         exit 1
     fi
     stop_server
+    rm -f -- "$ready"
 }
 start_server scan
 "$program" --scan --seconds=1 >"$test_dir/scan.output" 2>&1
@@ -63,19 +66,32 @@ scan_prefix=$(printf '\346\211\253\346\217\217 BLE \347\234\274\351\225\234')
 LC_ALL=C grep -Fq -- "$scan_prefix" "$test_dir/scan.output"
 stop_server
 
-run_capture normal 0
+run_capture normal 0 normal
 wav=$(find "$test_dir/normal" -name audio.wav -print -quit)
 [ -n "$wav" ]
 [ "$(wc -c < "$wav")" -eq 1964 ]
 
-run_capture drop 1
+run_capture drop 1 drop
 wav=$(find "$test_dir/drop" -name audio.wav -print -quit)
 [ -n "$wav" ]
 [ "$(wc -c < "$wav")" -eq 83244 ]
 grep -q '"incomplete": true' "$(dirname "$wav")/metadata.json"
 
+# 130 个连续包，按每秒 50 包换卷。仅最后一卷受真实模拟断线影响。
+run_capture drop 1 rollover --segment-seconds=1
+set -- "$test_dir"/rollover/*/*/audio.wav
+[ "$#" -eq 3 ]
+[ "$(wc -c < "$1")" -eq 32044 ]
+[ "$(wc -c < "$2")" -eq 32044 ]
+[ "$(wc -c < "$3")" -eq 19244 ]
+for wav in "$1" "$2"; do
+    grep -q '"reason": "segment_limit"' "$(dirname "$wav")/metadata.json"
+    grep -q '"incomplete": false' "$(dirname "$wav")/metadata.json"
+done
+grep -q '"incomplete": true' "$(dirname "$3")/metadata.json"
+
 for mode in bad_codec low_mtu no_acquire malformed control_error bad_opus; do
-    run_capture "$mode" 1
+    run_capture "$mode" 1 "$mode"
     [ -z "$(find "$test_dir/$mode" -name audio.wav -print -quit)" ]
 done
 pending=$(find "$test_dir/bad_opus" -name audio.wav.pending -print -quit)
@@ -83,3 +99,4 @@ pending=$(find "$test_dir/bad_opus" -name audio.wav.pending -print -quit)
 grep -q '"status": "error"' "$(dirname "$pending")/metadata.json"
 [ -s "$(dirname "$pending")/audio.packets" ]
 printf 'PASS: isolated BlueZ scan, Unix FD/MTU, control, WAV, HUP drain and refusal cases\n'
+printf 'PASS: continuous recording rolls over without losing accepted frames\n'
