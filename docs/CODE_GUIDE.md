@@ -16,3 +16,10 @@ D-Bus C 调用是新的学习内容：通过标准总线请求系统 BlueZ 扫�
 不要先背完整 ble.c。先运行 --help 和 --scan，再按“创建请求 → 写入参数 → 取得应答 → 释放消息”的路径阅读；最后看文件线程如何独占和关闭自己的资源。
 
 编码习惯来自用户的 embedded-linux-c-style；BlueZ 和 Opus 的接口语义以官方文档为准，不能把它们说成教材已经提供的例程。
+
+## 录音列表从哪里读起
+
+1. 从 `src/screen_main.c` 看 `--preview`。它解析参数、准备字体和目录，生成一张图后释放资源。这个入口可以在接屏前练习。
+2. 在 `src/screen_archive.c` 跟着 `screen_archive_read()` 看如何枚举日期、读取 WAV 头，并用实际文件长度判断录音是否完成。
+3. 到 `src/screen_panel.c` 看 `panel_draw()` 如何先画矩形再写字。按钮位置和命中区域使用同一张表，修改一次即可影响绘制与触摸。
+4. 最后看 `src/screen_touch.c` 中的 `SYN_REPORT`，了解如何把一组 Linux 输入事件变成一次点击，再看 DRM 层如何启用和释放 HDMI。
