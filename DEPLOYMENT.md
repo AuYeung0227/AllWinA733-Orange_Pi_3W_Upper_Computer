@@ -115,7 +115,50 @@ git clone 是首次下载；git pull 只更新源码；make 编译；make check 
 | Exec format error | 在板端重新编译 Linux ARM64 程序 |
 | audio.wav.pending / status=error | 说明尚未正常完成，保留原始数据，不手动改名伪装成功 |
 
-## 6. 换到其他 C 项目时
+## 6. 检查显示接口
+
+显示工具单独构建。先接好 HDMI 和触摸屏的 USB 数据线，再运行查询命令。
+
+```bash
+sudo apt install -y libdrm-dev libfreetype-dev libasound2-dev fonts-wqy-zenhei
+make all screen
+make check-screen
+./build/smartglass_screen --check --drm=/dev/dri/card0
+```
+
+`HDMI-A-1` 应报告 `connected`。确认模式列表是否包含 `1024x600`。若使用另一镜像或板卡，先通过 `ls /sys/class/drm` 确认 HDMI 连接器所属的卡，再填写路径。
+
+DRM 检测到已接的 HDMI 后，可在空闲输出上运行 `./build/smartglass_screen --pattern --drm=/dev/dri/card0`。程序优先使用屏幕报告的 1024×600 模式，显示色条八秒后释放输出，也可按 Ctrl+C 提前结束。已经被桌面或其他程序占用的 HDMI 会提示错误。
+
+有 `/dev/fb0` 的系统也可以执行 `./build/smartglass_screen --check --fb=/dev/fb0`。需要显示测试图时改用 `--pattern`，程序会覆盖 FrameBuffer 当前可见区域。
+
+### 录音列表和离屏预览
+
+`Recordings` 是接收程序的默认录音目录。列表按文件名显示最近 64 条录音，每页五条。正常的 `audio.wav` 优先显示。只有 `audio.recovered.wav` 时，标记「恢复片段」，表示已验证的音频前缀。还在接收的文件、格式错误的 WAV 和链接会跳过。
+
+```bash
+./build/smartglass_screen --preview=recordings-preview.ppm --record-dir=Recordings
+./build/smartglass_screen --panel --drm=/dev/dri/card0 --record-dir=Recordings
+```
+
+预览输出为 1024×600 的 PPM 文件。再次预览请使用新的输出文件名。实际显示时，终端输入 `p`、`n`、`r`、`q` 后回车，分别翻到上一页、下一页、刷新或退出。点选一条完整录音即可播放。没有触摸时输入 `1` 到 `5` 选择当前页的录音，输入 `x` 停止本地播放。均需按回车。如果默认 ALSA 输出不能使用，通过 `--alsa-device=设备名` 选择系统已配置的 PCM 输出。
+
+如果识别出 USB 触摸节点，在 `--panel` 命令中加上 `--touch=/dev/input/eventN`，其中 `eventN` 换成系统报告的节点。当前按屏幕横向正常方向处理单指输入。
+
+### 在屏幕上控制眼镜录音
+
+先用接收程序的 `--scan` 找到眼镜地址，把地址填到 `GLASS_ADDRESS`，再启动面板。
+
+```bash
+./build/smartglass_screen --panel --eye="$GLASS_ADDRESS" --record-dir=Recordings
+```
+
+- 点击「连接」或输入 `b` 并回车。等界面显示「蓝牙接收已就绪」，再用「开始录音」或 `a` 发出开始请求。用「停止录音」或 `s` 发出停止请求。
+- OMI 固件若还需要首次配对或开启采集许可，可分别给面板增加 `--pair`、`--capture=on`。按「连接」时才会把明确提供的选项转给接收端。开启许可后，开始录音仍需另按「开始录音」。采集许可关闭时，开始按钮不可用。
+- 设备应答只表示写入得到确认。等待归档产生 `audio.wav` 后可点「刷新」。按「断开」或退出面板只结束本机接收。需要停止眼镜录音时先按「停止录音」。同一眼镜由界面、命令行或开机服务中的一个接收端使用。
+- 面板默认启动 `./build/smartglass_upper`，需要其中的 `--events` 接口。从项目目录以外启动或指定了 `BUILD_DIR` 时，用 `--receiver=路径` 指向同一版本的接收程序。
+
+## 7. 换到其他 C 项目时
 
 通用流程：**安装项目依赖 → clone/pull → 构建 → 测试 → 运行。**
 

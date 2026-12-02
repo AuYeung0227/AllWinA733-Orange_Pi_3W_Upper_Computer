@@ -28,11 +28,11 @@ jobs:
       - name: Install C dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libdbus-1-dev libopus-dev dbus
+          sudo apt-get install -y build-essential pkg-config libdbus-1-dev libopus-dev dbus libdrm-dev libfreetype-dev libasound2-dev fonts-wqy-zenhei
       - name: Build and run behavior tests
-        run: make check CFLAGS="-std=c11 -O2 -Werror"
+        run: make check check-screen CFLAGS="-std=c11 -O2 -Werror"
       - name: Address and undefined behavior checks
         run: >-
-          make check BUILD_DIR=build/sanitize
+          make check check-screen BUILD_DIR=build/sanitize
           CFLAGS="-std=c11 -O1 -g -Werror -fsanitize=address,undefined -fno-omit-frame-pointer"
           LDFLAGS="-fsanitize=address,undefined"

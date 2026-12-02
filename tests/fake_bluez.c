@@ -241,6 +241,8 @@ int main(int argc, char **argv)
                 secured = 1; /* 确认当前连接的后续加密调用。 */
                 goto send_reply; /* 加密握手不开始录音。 */
             }
+            if (0x31 == command[0] && !strcmp(mode, "screen_live")) /* 仅联合测试模拟眼镜接受明确的停止请求。 */
+                goto send_reply; /* 停止时不伪造额外的音频通知。 */
             assert(0x30 == command[0] && (!omi || enabled)); /* 只有已经授权的 OMI 才接受开始录音。 */
             assert(0 <= notify); /* 发包必须在取得通知后发生。 */
             send_audio(notify, !strcmp(mode, "drop") ? 130 : 3, !strcmp(mode, "bad_opus")); /* 同时覆盖深层解码错误和断线积压。 */
