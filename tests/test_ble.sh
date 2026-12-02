@@ -43,9 +43,10 @@ run_capture()
 {
     mode=$1
     expected=$2
+    shift 2
     start_server "$mode"
     set +e
-    "$program" --connect=02:00:00:00:00:01 --manual --seconds=1 "--record-dir=$test_dir/$mode" >"$test_dir/$mode.output" 2>&1
+    "$program" --connect=02:00:00:00:00:01 --seconds=1 "--record-dir=$test_dir/$mode" "$@" >"$test_dir/$mode.output" 2>&1
     status=$?
     set -e
     if [ "$status" -ne "$expected" ]; then
@@ -63,23 +64,37 @@ scan_prefix=$(printf '\346\211\253\346\217\217 BLE \347\234\274\351\225\234')
 LC_ALL=C grep -Fq -- "$scan_prefix" "$test_dir/scan.output"
 stop_server
 
-run_capture normal 0
+run_capture normal 0 --manual
 wav=$(find "$test_dir/normal" -name audio.wav -print -quit)
 [ -n "$wav" ]
 [ "$(wc -c < "$wav")" -eq 1964 ]
 
-run_capture drop 1
+run_capture drop 1 --manual
 wav=$(find "$test_dir/drop" -name audio.wav -print -quit)
 [ -n "$wav" ]
 [ "$(wc -c < "$wav")" -eq 83244 ]
 grep -q '"incomplete": true' "$(dirname "$wav")/metadata.json"
 
 for mode in bad_codec low_mtu no_acquire malformed control_error bad_opus; do
-    run_capture "$mode" 1
+    run_capture "$mode" 1 --manual
     [ -z "$(find "$test_dir/$mode" -name audio.wav -print -quit)" ]
 done
 pending=$(find "$test_dir/bad_opus" -name audio.wav.pending -print -quit)
 [ -n "$pending" ]
 grep -q '"status": "error"' "$(dirname "$pending")/metadata.json"
 [ -s "$(dirname "$pending")/audio.packets" ]
+
+# 未配对或未授权都不能自动开启采集。撤回不依赖可用的录音目录。
+run_capture omi_unpaired 1 --manual
+run_capture omi_query 1 --manual
+grep -q -- '--capture=on' "$test_dir/omi_query.output"
+[ -z "$(find "$test_dir/omi_query" -name audio.wav -print -quit)" ]
+run_capture omi_on 0 --pair --capture=on --manual
+wav=$(find "$test_dir/omi_on" -name audio.wav -print -quit)
+[ -n "$wav" ]
+[ "$(wc -c < "$wav")" -eq 1964 ]
+run_capture omi_off 0 --capture=off
+[ ! -e "$test_dir/omi_off" ]
+
 printf 'PASS: isolated BlueZ scan, Unix FD/MTU, control, WAV, HUP drain and refusal cases\n'
+printf 'PASS: OMI pairing, capture authorization, encrypted setup and WAV\n'

@@ -50,6 +50,9 @@ check_status 2 "zero scan duration" "$@" --scan --seconds=0
 check_status 2 "manual without connect" "$@" --manual
 check_status 2 "record directory without connect" "$@" --record-dir=records
 check_status 2 "duplicate duration" "$@" --scan --seconds=1 --seconds=2
+check_status 2 "pair without connect" "$@" --pair
+check_status 2 "capture change without connect" "$@" --capture=on
+check_status 2 "capture off with manual" "$@" --connect=02:00:00:00:00:01 --manual --capture=off
 
 # 路径中的空格和分号必须保持普通参数；环境检查不能创建录音或修改文件。
 storage="$test_dir/space and ; literal"

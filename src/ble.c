@@ -4,6 +4,7 @@
 #include <stdio.h> /* 显示诊断和扫描结果。 */
 #include <string.h> /* 比较 UUID、接口与属性名。 */
 #include <sys/socket.h> /* 校验通知 socket 的数据包边界类型。 */
+#include <time.h> /* 为有界的采集授权查询设置轮询间隔。 */
 #include <unistd.h> /* 关闭 AcquireNotify 返回的句柄。 */
 #include "ble.h" /* 当前模块的私有连接状态与公开接口。 */
 #include "protocol.h" /* 眼镜 UUID 和最小实际 MTU。 */
@@ -303,7 +304,7 @@ static int find_characteristics(struct ble_link *link)
     DBusMessage *reply = objects(link, &items); /* 服务必须来自已经解析的目标设备。 */
     const char *path, *uuid, *parent; /* 当前服务/特征属性。 */
     char service[512] = {0}; /* 记录精确的目标服务路径。 */
-    unsigned int services = 0, audio = 0, codec = 0, control = 0; /* 拒绝重复 UUID 导致的歧义。 */
+    unsigned int services = 0, audio = 0, codec = 0, control = 0, sync = 0; /* 每个已支持特征至多出现一次。 */
 
     if (NULL == reply) /* 总线调用失败。 */
         return -1; /* 不继续连接初始化。 */
@@ -323,12 +324,12 @@ static int find_characteristics(struct ble_link *link)
     if (1 != services) /* 必须找到唯一眼镜服务。 */
         goto fail; /* 缺少或重复服务均不能订阅。 */
     items = saved; /* 从首项重新查找该服务的特征。 */
-    while (DBUS_TYPE_DICT_ENTRY == dbus_message_iter_get_arg_type(&items)) { /* 第二次匹配三个固定特征。 */
+    while (DBUS_TYPE_DICT_ENTRY == dbus_message_iter_get_arg_type(&items)) { /* 第二次匹配录音及加密特征。 */
         path = object_fields(items, &interfaces); /* 取得当前对象字段。 */
         uuid = string_property(interfaces, CHARACTERISTIC, "UUID"); /* 当前特征的协议 UUID。 */
         parent = string_property(interfaces, CHARACTERISTIC, "Service"); /* 明确特征归属。 */
         if (NULL != uuid && NULL != parent && !strcmp(parent, service)) { /* 不接受其他服务中的同名特征。 */
-            if (sizeof(link->audio) <= strlen(path)) /* 三个路径数组容量相同。 */
+            if (sizeof(link->audio) <= strlen(path)) /* 所有特征路径的容量相同。 */
                 goto fail; /* 防止截断对象路径。 */
             if (!strcmp(uuid, GLASS_AUDIO)) { /* 识别音频通知。 */
                 strcpy(link->audio, path); /* 保存已校验路径。 */
@@ -339,12 +340,15 @@ static int find_characteristics(struct ble_link *link)
             } else if (!strcmp(uuid, GLASS_CONTROL)) { /* 识别控制写入接口。 */
                 strcpy(link->control, path); /* 保存已校验路径。 */
                 control++; /* 统计唯一性。 */
+            } else if (!strcmp(uuid, GLASS_SYNC)) { /* 识别当前 OMI 固件的加密特征。 */
+                strcpy(link->sync, path); /* 后续在订阅之前查询采集许可。 */
+                sync++; /* 拒绝歧义的加密特征。 */
             }
         }
         dbus_message_iter_next(&items); /* 继续查找其他特征。 */
     }
     dbus_message_unref(reply); /* 所需路径均已复制。 */
-    return 1 == audio && 1 == codec && 1 == control ? 0 : -1; /* 三者必须各出现一次。 */
+    return 1 == audio && 1 == codec && 1 == control && 1 >= sync ? 0 : -1; /* 保留旧固件并拒绝重复。 */
 fail:
     fprintf(stderr, "眼镜服务/特征缺失、重复或路径过长\n"); /* 不用未知协议继续接收。 */
     dbus_message_unref(reply); /* 失败也释放对象快照。 */
@@ -365,6 +369,109 @@ static DBusMessage *dictionary_method(struct ble_link *link, const char *path, c
         return NULL; /* 显式报告失败。 */
     }
     return call(link, message); /* call 接管请求，调用点持有回复。 */
+}
+
+static DBusMessage *write_request(const char *path, const uint8_t *data, int count); /* 同步握手与异步控制共用 ATT 请求构造。 */
+
+static int write_value(struct ble_link *link, const char *path, const uint8_t *data, int count)
+{
+    DBusMessage *reply = call(link, write_request(path, data, count)); /* 初始化期间等待眼镜接收写入。 */
+
+    if (NULL == reply) /* 写入被拒或超时。 */
+        return -1; /* 结果未知时不重发有副作用的操作。 */
+    dbus_message_unref(reply); /* 确认总线应答后回收消息。 */
+    return 0; /* 应用状态仍需读回。 */
+}
+
+static int capture_exchange(struct ble_link *link, int capture, uint8_t id, const volatile sig_atomic_t *stop)
+{
+    uint8_t request[] = {0x0c, id, 0, 0}; /* 请求号是小端两字节，查询时只发送前三个字节。 */
+    const struct timespec delay = {.tv_nsec = 50000000L}; /* 等待眼镜状态机推进，间隔 50 毫秒。 */
+    int64_t deadline, now; /* 用单调时钟限制等待时间。 */
+    DBusMessage *reply; /* 每次读取各自拥有一个回复。 */
+    DBusMessageIter root, array; /* 按 BlueZ 的 ay 签名提取消息。 */
+    const uint8_t *data; /* 仅在回复消息存活时读取此数组。 */
+    int count, status, allowed, phase; /* 解码后独立保存应答的关键字段。 */
+
+    if (0 <= capture) { /* 只有明确要求开关时才发送设置操作。 */
+        request[0] = 0x0b; /* 采集许可设置操作。 */
+        request[3] = (uint8_t)capture; /* 零撤回，一允许。 */
+    }
+    if (*stop || 0 > write_value(link, link->sync, request, 0 > capture ? 3 : 4)) /* 用加密特征发出有响应写入。 */
+        return -1; /* 失败时不去订阅，也不自动重试。 */
+    deadline = recording_clock_ms(0); /* 从写入后开始计算业务应答时限。 */
+    if (0 > deadline) /* 系统时钟失败时不进行无限等待。 */
+        return -1; /* 不将缺少计时当作成功。 */
+    deadline += 5000; /* 固件业务状态最多等待五秒再发起下一次查询。 */
+    do { /* 普通查询通常立即完成，设置可能先返回 pending。 */
+        if (*stop) /* 用户已请求退出。 */
+            return -1; /* 不再读写眼镜。 */
+        reply = dictionary_method(link, link->sync, "ReadValue"); /* 从相同加密特征读取应答。 */
+        if (NULL == reply) /* 加密链路、权限或 BlueZ 查询失败。 */
+            return -1; /* 不能假定采集许可已经变更。 */
+        count = 0; /* 每个回复都重新提取载荷长度。 */
+        data = NULL; /* 缺少合法字节数组时保持空。 */
+        if (dbus_message_has_signature(reply, "ay") && dbus_message_iter_init(reply, &root)) { /* 检查返回签名。 */
+            dbus_message_iter_recurse(&root, &array); /* 进入 ay 的元素序列。 */
+            dbus_message_iter_get_fixed_array(&array, &data, &count); /* 获取消息内部的字节数据。 */
+        }
+        status = -1; /* 短帧、错误请求号或额外数据都不能作为有效应答。 */
+        allowed = phase = -1; /* 只有完整的成功状态才填充字段。 */
+        if (3 == count && 1 == data[0] && id == data[1] && 0 == data[2]) /* pending 只有状态和请求号。 */
+            status = 1; /* 只重复读取应答，不重放请求。 */
+        else if (5 == count && 0 == data[0] && id == data[1] && 0 == data[2]) { /* 成功应答额外携带许可和阶段。 */
+            status = 0; /* 下方仍检查字段范围及设置是否生效。 */
+            allowed = data[3]; /* 固件采集许可，零禁止、一允许。 */
+            phase = data[4]; /* 固件采集状态机阶段。 */
+        }
+        dbus_message_unref(reply); /* 在等待下一轮前释放当前消息。 */
+        if (1 != status) /* 成功与错误应答都结束轮询。 */
+            break; /* 不重复读取已完成的结果。 */
+        nanosleep(&delay, NULL); /* 限制轮询频率，信号打断后重查退出标志。 */
+        now = recording_clock_ms(0); /* 睡眠后只读取一次当前时间。 */
+    } while (!*stop && 0 <= now && now < deadline); /* 同时处理时间上限和用户取消。 */
+    if (0 != status || 0 > allowed || 1 < allowed || 0 > phase || 5 < phase ||
+        (0 <= capture && allowed != capture) || (0 == capture && 3 != phase)) { /* 关闭还需要确认固件已进入关闭阶段。 */
+        fprintf(stderr, "OMI 采集许可未确认，状态=%d，许可=%d，阶段=%d。\n", status, allowed, phase); /* 输出已观察到的状态用于定位。 */
+        return -1; /* 未确认结果时不进入收音。 */
+    }
+    printf("OMI 采集许可：%s，阶段=%d。\n", allowed ? "允许" : "关闭", phase); /* 用固件确认的数据展示状态。 */
+    return allowed; /* 返回确认的许可供手动录音检查。 */
+}
+
+static int prepare_capture(struct ble_link *link, int pair, int capture, const volatile sig_atomic_t *stop)
+{
+    const uint8_t handshake = 0x36; /* 请求固件为当前连接开启加密采集会话。 */
+    int paired; /* BlueZ 三态查询结果中负值表示失败。 */
+
+    link->capture_allowed = -1; /* 旧固件不提供许可字段，不能解释为关闭。 */
+    if ('\0' == link->sync[0]) { /* 旧固件没有加密特征。 */
+        if (pair || 0 <= capture) { /* 避免为未知设备执行新的控制。 */
+            fprintf(stderr, "该固件没有 OMI 加密采集特征，请去掉 --pair 或 --capture。\n"); /* 保留旧版运行方式。 */
+            return -1; /* 错误选项不能被悄悄忽略。 */
+        }
+        return 0; /* 旧版继续使用原有音频订阅。 */
+    }
+    paired = get_boolean(link, link->device, DEVICE, "Paired"); /* 核对本机是否持有对应的配对关系。 */
+    if (0 == paired && pair) { /* 只有显式授权才发起新的配对。 */
+        if (0 > empty_method(link, link->device, DEVICE, "Pair")) { /* 保留 BlueZ 配对失败原因。 */
+            fprintf(stderr, "OMI 配对失败。眼镜仅接受一个已绑定所有者。\n"); /* 区分断开连接与解绑。 */
+            return -1; /* 不修改或清除其他设备的绑定。 */
+        }
+        paired = get_boolean(link, link->device, DEVICE, "Paired"); /* 复核配对确实生效。 */
+    }
+    if (1 != paired) { /* 无已确认的配对关系就不写加密控制。 */
+        fprintf(stderr, "OMI 需要已绑定的香橙派。仅在允许切换时使用 --pair。\n"); /* 提示下一步由用户决定。 */
+        return -1; /* 让调用方关闭本次连接尝试。 */
+    }
+    if (*stop || 0 > write_value(link, link->control, &handshake, 1)) { /* 先进入加密模式，再访问 19B10004。 */
+        fprintf(stderr, "OMI 加密握手未成功，请核对绑定与 ATT MTU。\n"); /* 服务发现不代表已经加密。 */
+        return -1; /* 此前还未启用采集。 */
+    }
+    link->capture_allowed = capture_exchange(link, -1, 1, stop); /* 加密写入证明当前连接身份并读取原许可。 */
+    if (0 > link->capture_allowed) /* 只有已确认状态才进入后续操作。 */
+        return -1; /* 未完成握手时不能尝试更改许可。 */
+    return 0; /* 允许继续取得音频通知与实际 MTU。 */
 }
 
 static int acquire_audio(struct ble_link *link)
@@ -428,7 +535,7 @@ codec_fail:
     return -1; /* 不订阅未知编码。 */
 }
 
-int ble_connect(struct ble_link *link, const char *address, const volatile sig_atomic_t *stop)
+int ble_connect(struct ble_link *link, const char *address, int pair, int capture, const volatile sig_atomic_t *stop)
 {
     char normalized[18] = {0}; /* BlueZ 路径使用下划线分隔的大写地址。 */
     size_t i; /* 地址字符下标。 */
@@ -480,27 +587,33 @@ int ble_connect(struct ble_link *link, const char *address, const volatile sig_a
     }
     if (1 != resolved || *stop || 0 > find_characteristics(link)) /* 目标服务必须唯一且完整。 */
         return -1; /* 不订阅其他服务的音频。 */
-    return acquire_audio(link); /* 最后核验编码并取得真实 MTU 和通知 FD。 */
+    if (0 > prepare_capture(link, pair, capture, stop)) /* 新固件要求 CCCD 写入之前完成应用层授权握手。 */
+        return -1; /* 安全握手失败时不尝试订阅。 */
+    if (0 == capture) /* 撤回许可时不建立音频订阅。 */
+        return capture_exchange(link, 0, 2, stop); /* 以固件停止采集的应答结束。 */
+    if (0 > acquire_audio(link)) /* 先验证真实订阅和 MTU，再考虑开启采集。 */
+        return -1; /* 不在音频链路未通过时打开采集。 */
+    if (1 == capture) { /* 只在用户明确要求时写入开启许可。 */
+        link->capture_allowed = capture_exchange(link, 1, 2, stop); /* 以固件应答为准。 */
+        if (1 != link->capture_allowed) /* 超时或拒绝时不能继续手动录音。 */
+            return -1; /* 清理通知资源和本次连接。 */
+    }
+    return 0; /* 音频链路已准备。 */
 }
 
-int ble_control(struct ble_link *link, uint8_t command)
+static DBusMessage *write_request(const char *path, const uint8_t *data, int count)
 {
     DBusMessage *message = NULL; /* 控制请求由当前调用创建并释放。 */
     DBusMessageIter root, bytes, dict, entry, variant; /* 构造 ay 和 a{sv} 两个参数。 */
-    const uint8_t *data = &command; /* 固定数组 API 需要字节指针的地址。 */
     const char *key = "type", *type = "request"; /* 明确使用有响应的 ATT 写入。 */
     int ok; /* 累计参数构造结果。 */
 
-    if (NULL != link->pending_control) { /* 同时只允许一个有副作用的请求在途。 */
-        fprintf(stderr, "上一条控制尚未收到应答，本次未发送。\n"); /* 避免无界命令队列或不明确重发。 */
-        return -1; /* 调用方保留接收并让用户稍后明确操作。 */
-    }
-    message = dbus_message_new_method_call(BLUEZ, link->control, CHARACTERISTIC, "WriteValue"); /* 向已核验控制特征写入。 */
+    message = dbus_message_new_method_call(BLUEZ, path, CHARACTERISTIC, "WriteValue"); /* 由调用方传入已核验的特征。 */
     if (NULL == message) /* 检查消息分配。 */
-        return -1; /* 不继续追加参数。 */
+        return NULL; /* 不继续追加参数。 */
     dbus_message_iter_init_append(message, &root); /* 参数从字节数组开始。 */
     ok = dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "y", &bytes); /* 创建命令字节数组。 */
-    ok = ok && dbus_message_iter_append_fixed_array(&bytes, DBUS_TYPE_BYTE, &data, 1); /* 仅追加一个控制字节。 */
+    ok = ok && dbus_message_iter_append_fixed_array(&bytes, DBUS_TYPE_BYTE, &data, count); /* 附加本次控制或授权载荷。 */
     ok = ok && dbus_message_iter_close_container(&root, &bytes); /* 完成 ay 参数。 */
     ok = ok && dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "{sv}", &dict); /* 创建写入选项。 */
     ok = ok && dbus_message_iter_open_container(&dict, DBUS_TYPE_DICT_ENTRY, NULL, &entry); /* 创建 type 项。 */
@@ -512,8 +625,23 @@ int ble_control(struct ble_link *link, uint8_t command)
     ok = ok && dbus_message_iter_close_container(&root, &dict); /* 结束选项数组。 */
     if (!ok) { /* 参数构造失败不能发送半截命令。 */
         dbus_message_unref(message); /* 释放尚未交给 call 的请求。 */
-        return -1; /* 不尝试隐式重复发送。 */
+        return NULL; /* 不发送无效消息。 */
     }
+    return message; /* 发送函数接管完整请求。 */
+}
+
+int ble_control(struct ble_link *link, uint8_t command)
+{
+    DBusMessage *message; /* 当前控制的单字节有响应写入。 */
+    int ok; /* 总线提交是否成功。 */
+
+    if (NULL != link->pending_control) { /* 同时只允许一个有副作用的请求在途。 */
+        fprintf(stderr, "上一条控制尚未收到应答，本次未发送。\n"); /* 避免无界命令队列或不明确重发。 */
+        return -1; /* 调用方保留接收并让用户稍后明确操作。 */
+    }
+    message = write_request(link->control, &command, 1); /* 音频控制仍只发送一个命令字节。 */
+    if (NULL == message) /* 请求构造失败不能提交。 */
+        return -1; /* 保留原有错误返回。 */
     ok = dbus_connection_send_with_reply(link->bus, message, &link->pending_control, 10000); /* 异步排队，继续读取音频。 */
     dbus_message_unref(message); /* 总线已经持有发送所需的引用。 */
     if (!ok || NULL == link->pending_control) /* 内存不足等未能建立在途请求。 */

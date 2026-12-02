@@ -58,6 +58,26 @@ GLASS_ADDRESS='替换为扫描到的眼镜地址'
 
 不加 --manual 时只连接和订阅，不主动发送 start。自动模式需眼镜已录好声纹模板。Ctrl+C/quit/时限结束仅关闭本机，不保证停止眼镜录音。
 
+### OMI 加密固件
+
+`9d9ed5e` 固件要求 BLE 配对和加密握手。眼镜只保留一个绑定所有者。其他客户端断开后，如果眼镜仍绑定那台设备，需要由原客户端解除眼镜绑定，才能把所有权转给香橙派。切换前确保原客户端已结束录音和文件同步。
+
+先运行 `--scan` 并将 `GLASS_ADDRESS` 设为扫描地址。首次在香橙派建立绑定时使用 `--pair`。已有绑定可省略该参数。BlueZ 若报告需要 Agent，在另一个终端启动 `bluetoothctl`，运行 `agent NoInputNoOutput` 和 `default-agent`，保留该终端再重新请求配对。
+
+```bash
+./build/smartglass_upper --connect="$GLASS_ADDRESS" --pair --capture=on --manual --record-dir=Recordings
+```
+
+省略 `--capture` 时程序读取眼镜的许可状态。`--capture=on` 显式开启眼镜的采集许可，之后 `--manual` 才请求开始手动录音。退出前先输入 `stop`，等录音片段保存，再输入 `quit`。
+
+要撤回眼镜的采集许可，退出当前接收程序后执行：
+
+```bash
+./build/smartglass_upper --connect="$GLASS_ADDRESS" --capture=off
+```
+
+看到许可关闭以及阶段 3，表示眼镜已确认撤回。旧版固件沿用前面的普通连接命令。
+
 ## 4. 常用参数和命令
 
 | 内容 | 作用 |

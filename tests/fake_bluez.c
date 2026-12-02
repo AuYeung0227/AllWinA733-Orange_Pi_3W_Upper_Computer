@@ -17,6 +17,7 @@
 #define AUDIO SVC "/char0001" /* 测试音频特征路径。 */
 #define CODEC SVC "/char0002" /* 测试编码特征路径。 */
 #define CONTROL SVC "/char0003" /* 测试控制特征路径。 */
+#define SYNC SVC "/char0004" /* 测试 OMI 加密特征路径。 */
 
 static void add_property(DBusMessageIter *props, const char *name, int type, const char *signature, const void *value)
 {
@@ -34,10 +35,11 @@ static DBusMessage *managed(DBusMessage *request, const char *mode, int connecte
 {
     DBusMessage *reply = dbus_message_new_method_return(request); /* 创建真实方法回复。 */
     DBusMessageIter root, objects, object, interfaces, iface, props; /* 完整 ObjectManager 签名层级。 */
-    const char *paths[] = {BASE, DEV, SVC, AUDIO, CODEC, CONTROL}; /* 六个独立对象。 */
+    const char *paths[] = {BASE, DEV, SVC, AUDIO, CODEC, CONTROL, SYNC}; /* OMI 模式额外公开一个特征。 */
     const char *types[] = {"org.bluez.Adapter1", "org.bluez.Device1", "org.bluez.GattService1",
-                           "org.bluez.GattCharacteristic1", "org.bluez.GattCharacteristic1", "org.bluez.GattCharacteristic1"}; /* 每个对象的接口。 */
-    const char *uuids[] = {GLASS_AUDIO, GLASS_CODEC, GLASS_CONTROL}; /* 三个真实兼容 UUID。 */
+                           "org.bluez.GattCharacteristic1", "org.bluez.GattCharacteristic1", "org.bluez.GattCharacteristic1",
+                           "org.bluez.GattCharacteristic1"}; /* 每个对象的接口。 */
+    const char *uuids[] = {GLASS_AUDIO, GLASS_CODEC, GLASS_CONTROL, GLASS_SYNC}; /* 使用实际协议 UUID。 */
     const char *text; /* 当前要附加的字符串。 */
     dbus_bool_t yes = TRUE, is_connected = connected; /* 布尔值必须使用 D-Bus 类型。 */
     int i; /* 对象下标。 */
@@ -50,7 +52,7 @@ static DBusMessage *managed(DBusMessage *request, const char *mode, int connecte
     }
     dbus_message_iter_init_append(reply, &root); /* 从第一个回复参数开始。 */
     assert(dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "{oa{sa{sv}}}", &objects)); /* 外层对象字典。 */
-    for (i = 0; i < 6; i++) { /* 逐个构造服务快照。 */
+    for (i = 0; i < (strncmp(mode, "omi_", 4) ? 6 : 7); i++) { /* 保留旧固件对象集，仅 OMI 测试加密特征。 */
         assert(dbus_message_iter_open_container(&objects, DBUS_TYPE_DICT_ENTRY, NULL, &object)); /* 打开对象。 */
         assert(dbus_message_iter_append_basic(&object, DBUS_TYPE_OBJECT_PATH, &paths[i])); /* 指定对象路径。 */
         assert(dbus_message_iter_open_container(&object, DBUS_TYPE_ARRAY, "{sa{sv}}", &interfaces)); /* 接口字典。 */
@@ -72,7 +74,7 @@ static DBusMessage *managed(DBusMessage *request, const char *mode, int connecte
             add_property(&props, "UUID", DBUS_TYPE_STRING, "s", &text); /* 客户端据此定位服务。 */
             text = DEV; /* 服务仅属于测试设备。 */
             add_property(&props, "Device", DBUS_TYPE_OBJECT_PATH, "o", &text); /* 防止跨设备误匹配。 */
-        } else { /* 为三个特征配置各自 UUID 和服务归属。 */
+        } else { /* 为每个特征配置 UUID 和服务归属。 */
             text = uuids[i - 3]; /* 按固定顺序选择特征类型。 */
             add_property(&props, "UUID", DBUS_TYPE_STRING, "s", &text); /* 写入该特征 UUID。 */
             text = SVC; /* 特征归属于指定服务。 */
@@ -123,11 +125,15 @@ int main(int argc, char **argv)
     const char *mode, *interface, *name, *key, *type; /* 受控测试模式和方法字段。 */
     dbus_bool_t boolean = TRUE; /* Powered/ServicesResolved 的模拟值。 */
     dbus_uint16_t mtu; /* 通过真正 FD 传递返回的 MTU。 */
-    unsigned char codec, *command = NULL; /* 编码类型和写入字节。 */
+    unsigned char codec, *command = NULL, sync_reply[5] = {0}; /* 编码类型、写入字节和加密回复。 */
     int connected = 0, sockets[2] = {-1, -1}, notify = -1, count, file; /* 服务状态和资源句柄。 */
+    int omi, paired, secured = 0, enabled, pending = 0; /* OMI 配对、握手和采集许可的测试状态。 */
 
     assert(3 == argc); /* shell 提供 ready 文件与测试模式。 */
     mode = argv[2]; /* 不使用未验证的外部服务配置。 */
+    omi = !strncmp(mode, "omi_", 4); /* 其他模式继续模拟旧版。 */
+    paired = strcmp(mode, "omi_on") && strcmp(mode, "omi_unpaired"); /* 开启用例模拟首次配对，未配对用例禁止自动配对。 */
+    enabled = !strcmp(mode, "omi_off"); /* 撤回用例从已经允许的状态开始。 */
     dbus_error_init(&error); /* 初始化总线错误结构。 */
     bus = dbus_bus_get_private(DBUS_BUS_SESSION, &error); /* 仅连接 dbus-run-session 创建的临时总线。 */
     assert(NULL != bus); /* 测试总线必须已启动。 */
@@ -151,23 +157,39 @@ int main(int argc, char **argv)
             reply = managed(request, mode, connected); /* 每次反映当前连接状态。 */
         } else if (dbus_message_is_method_call(request, "org.freedesktop.DBus.Properties", "Get")) { /* 返回客户端必需的布尔属性。 */
             assert(dbus_message_get_args(request, &error, DBUS_TYPE_STRING, &interface, DBUS_TYPE_STRING, &name, DBUS_TYPE_INVALID)); /* 核对 ss 参数。 */
-            boolean = !strcmp(name, "Connected") ? connected : TRUE; /* 未连接时不能伪装已连接。 */
+            boolean = !strcmp(name, "Connected") ? connected : TRUE; /* 按方法报告当前连接状态。 */
+            if (!strcmp(name, "Paired")) /* 新固件需要实际配对状态。 */
+                boolean = paired; /* 只有主动配对的用例才能改变该值。 */
             dbus_message_iter_init_append(reply, &root); /* Get 返回单个 variant。 */
             assert(dbus_message_iter_open_container(&root, DBUS_TYPE_VARIANT, "b", &value)); /* 属性类型为布尔。 */
             assert(dbus_message_iter_append_basic(&value, DBUS_TYPE_BOOLEAN, &boolean)); /* 写入属性值。 */
             assert(dbus_message_iter_close_container(&root, &value)); /* 完成 variant。 */
         } else if (dbus_message_is_method_call(request, "org.bluez.Device1", "Connect")) { /* 客户端显式建立连接。 */
             connected = 1; /* 后续属性读取返回已解析状态。 */
+        } else if (dbus_message_is_method_call(request, "org.bluez.Device1", "Pair")) { /* 只有明确指定的模式允许首次配对。 */
+            assert(!strcmp(mode, "omi_on") && connected && !paired); /* 不允许默认配对或重复配对。 */
+            paired = 1; /* 后续安全握手可以使用此配对。 */
         } else if (dbus_message_is_method_call(request, "org.bluez.Device1", "Disconnect")) { /* 客户端清理自己的连接。 */
             connected = 0; /* 结束模拟连接。 */
         } else if (dbus_message_is_method_call(request, "org.bluez.GattCharacteristic1", "ReadValue")) { /* 编码特征读取。 */
-            codec = !strcmp(mode, "bad_codec") ? 20 : 21; /* 故障模式不能被客户端绕过。 */
-            command = &codec; /* fixed_array 需要传字节指针地址。 */
+            if (dbus_message_has_path(request, SYNC)) { /* 从加密特征读取当前授权应答。 */
+                assert(omi && paired && secured && 0 != sync_reply[1]); /* 不允许跳过握手或查询写入。 */
+                sync_reply[0] = pending ? 1 : 0; /* 许可变更先模拟一次 pending。 */
+                command = sync_reply; /* 将当前状态及请求号返回给客户端。 */
+                count = pending ? 3 : 5; /* pending 不携带业务字段。 */
+                pending = 0; /* 下一次读取返回实际状态。 */
+            } else { /* 原有编码特征只报告单字节 codec。 */
+                assert(dbus_message_has_path(request, CODEC)); /* 避免意外读取的特征被吞掉。 */
+                codec = !strcmp(mode, "bad_codec") ? 20 : 21; /* 故障模式不能被客户端绕过。 */
+                command = &codec; /* fixed_array 需要传字节指针地址。 */
+                count = 1; /* 编码返回一个字节。 */
+            }
             dbus_message_iter_init_append(reply, &root); /* ay 为唯一返回参数。 */
             assert(dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "y", &bytes)); /* 创建数组。 */
-            assert(dbus_message_iter_append_fixed_array(&bytes, DBUS_TYPE_BYTE, &command, 1)); /* 只返回一个编码字节。 */
-            assert(dbus_message_iter_close_container(&root, &bytes)); /* 完成编码数组。 */
+            assert(dbus_message_iter_append_fixed_array(&bytes, DBUS_TYPE_BYTE, &command, count)); /* 返回编码或采集许可载荷。 */
+            assert(dbus_message_iter_close_container(&root, &bytes)); /* 完成应答数组。 */
         } else if (dbus_message_is_method_call(request, "org.bluez.GattCharacteristic1", "AcquireNotify")) { /* 使用真正 Unix FD 测试接收路线。 */
+            assert(!omi || (paired && secured && 1 == sync_reply[1] && strcmp(mode, "omi_off"))); /* OMI 必须先握手并查询，撤回操作不订阅。 */
             if (!strcmp(mode, "no_acquire")) { /* 当前服务故意不提供 AcquireNotify。 */
                 dbus_message_unref(reply); /* 改成标准错误回复。 */
                 reply = dbus_message_new_error(request, "org.bluez.Error.NotSupported", "test unsupported"); /* 客户端必须明确失败。 */
@@ -188,7 +210,6 @@ int main(int argc, char **argv)
             assert(dbus_message_iter_init(request, &root)); /* 进入命令数组。 */
             dbus_message_iter_recurse(&root, &bytes); /* 取得实际命令字节。 */
             dbus_message_iter_get_fixed_array(&bytes, &command, &count); /* 检查字节数量。 */
-            assert(1 == count && 0x30 == command[0]); /* 本测试只允许明确的 manual start。 */
             dbus_message_iter_next(&root); /* 进入写入选项字典。 */
             dbus_message_iter_recurse(&root, &options); /* 读取唯一 type 字典项。 */
             dbus_message_iter_recurse(&options, &entry); /* 进入属性名和值。 */
@@ -198,6 +219,29 @@ int main(int argc, char **argv)
             dbus_message_iter_recurse(&entry, &variant); /* 取得字符串值。 */
             dbus_message_iter_get_basic(&variant, &type); /* 读取请求类型。 */
             assert(!strcmp(type, "request")); /* 不能误用无响应命令。 */
+            if (dbus_message_has_path(request, SYNC)) { /* 验证加密查询或明确的许可设置。 */
+                assert(omi && secured && 3 <= count && 0 == command[2]); /* 只有加密连接可用，请求头必须完整。 */
+                if (3 == count && 0x0c == command[0]) { /* 初次读取当前采集授权。 */
+                    assert(1 == command[1]); /* 初始化从请求号一开始。 */
+                } else { /* 开启和撤回是两条另外的明确请求。 */
+                    assert(4 == count && 0x0b == command[0] && 2 == command[1]); /* 校验请求类型、长度和序号。 */
+                    assert((1 == command[3] && 0 <= notify && !strcmp(mode, "omi_on")) ||
+                           (0 == command[3] && 0 > notify && !strcmp(mode, "omi_off"))); /* 开启要等待音频就绪，撤回不依赖订阅。 */
+                    enabled = command[3]; /* 模拟眼镜采用明确的许可。 */
+                    pending = 1; /* 第一条设置应答以 pending 开始。 */
+                }
+                sync_reply[1] = command[1]; /* 回显当前请求号低字节。 */
+                sync_reply[3] = (unsigned char)enabled; /* 反映设置后的采集授权。 */
+                sync_reply[4] = enabled ? 0 : 3; /* 撤回时固件回执应确认关闭阶段。 */
+                goto send_reply; /* 同步指令不触发实时音频。 */
+            }
+            assert(dbus_message_has_path(request, CONTROL) && 1 == count); /* 启动和握手都是单字节控制。 */
+            if (0x36 == command[0]) { /* 当前 OMI 固件有明确的安全握手步骤。 */
+                assert(omi && paired && !secured); /* 未配对或已经握手时不接受此操作。 */
+                secured = 1; /* 确认当前连接的后续加密调用。 */
+                goto send_reply; /* 加密握手不开始录音。 */
+            }
+            assert(0x30 == command[0] && (!omi || enabled)); /* 只有已经授权的 OMI 才接受开始录音。 */
             assert(0 <= notify); /* 发包必须在取得通知后发生。 */
             send_audio(notify, !strcmp(mode, "drop") ? 130 : 3, !strcmp(mode, "bad_opus")); /* 同时覆盖深层解码错误和断线积压。 */
             if (!strcmp(mode, "drop")) { /* 模拟发完数据立即断线。 */

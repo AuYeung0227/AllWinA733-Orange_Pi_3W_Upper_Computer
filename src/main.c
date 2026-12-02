@@ -26,6 +26,8 @@ static void print_usage(const char *program)
     printf("  --check [--storage-path=目录]   M0 只读环境检查\n"); /* 兼容之前的部署流程。 */
     printf("  --scan [--seconds=10]          限时扫描兼容眼镜\n"); /* 扫描只展示候选，不自动连接。 */
     printf("  --connect=地址 [--manual]      连接并接收，manual 明确请求手动录音\n"); /* 默认只订阅，不启动录音。 */
+    printf("  --pair                        在指定 OMI 眼镜尚未配对时请求配对\n"); /* 蓝牙配对独立于录音。 */
+    printf("  --capture=on|off              显式更改 OMI 的采集许可，省略时仅查询\n"); /* 不因连接自动开启采集。 */
     printf("  --record-dir=Recordings        接收文件保存根目录\n"); /* 根目录可配置，不写死用户路径。 */
     printf("  --seconds=秒                  连接时限，0 表示等 Ctrl+C\n"); /* 到时只结束本机接收。 */
     printf("  --adapter=hci0                指定蓝牙控制器\n"); /* 多控制器时由用户明确选择。 */
@@ -173,6 +175,7 @@ int main(int argc, char **argv)
     const char *storage = ".", *root = "Recordings", *adapter = "hci0", *address = NULL; /* 用户可覆盖的路径与控制器。 */
     enum { NONE, HELP, VERSION, CHECK, SCAN, CONNECT } action = NONE; /* 每次只执行一种顶层操作。 */
     int options = 0, manual = 0, i, next, ret = -1; /* 参数出现位图和最终结果。 */
+    int pair = 0, capture = -1; /* 配对需显式请求，负值代表只读取采集许可。 */
     unsigned int seconds = 0; /* 连接默认无时限，扫描默认另行设置为十秒。 */
     struct ble_link link = {0}; /* 当前主线程独占的蓝牙资源。 */
     struct recording *recording = NULL; /* 文件线程创建成功后才非空。 */
@@ -205,6 +208,12 @@ int main(int argc, char **argv)
             options |= 8; /* 区分默认零和显式零。 */
         } else if (!strcmp(argv[i], "--manual") && !manual) { /* 显式授权连接后发出一次 start。 */
             manual = 1; /* 不在重连或失败后隐式重发。 */
+        } else if (!strcmp(argv[i], "--pair") && !pair) { /* 仅在明确请求时调用 BlueZ 配对。 */
+            pair = 1; /* 已配对的设备会复用原有密钥。 */
+        } else if (0 > capture && !strcmp(argv[i], "--capture=on")) { /* 采集权限只接受两个确定的值。 */
+            capture = 1; /* 请求眼镜允许采集。 */
+        } else if (0 > capture && !strcmp(argv[i], "--capture=off")) { /* 关停请求与开启互斥。 */
+            capture = 0; /* 请求眼镜撤回采集许可。 */
         } else { /* 未知、空值或重复选项均在副作用发生前拒绝。 */
             fprintf(stderr, "参数无效或重复：%s；请查看 --help\n", argv[i]); /* 显示具体输入位置。 */
             return 2; /* 保持参数错误退出码。 */
@@ -219,6 +228,7 @@ int main(int argc, char **argv)
     }
     if (((options & 1) && CHECK != action) || ((options & 2 || manual) && CONNECT != action) ||
         ((options & 12) && SCAN != action && CONNECT != action) ||
+        ((pair || 0 <= capture) && CONNECT != action) || (manual && 0 == capture) ||
         (CONNECT == action && !protocol_address_valid(address))) { /* 检查选项与动作的组合。 */
         fprintf(stderr, "选项与操作不匹配，或连接地址格式错误。\n"); /* 不访问错误设备路径。 */
         return 2; /* 参数错误保持无副作用。 */
@@ -251,12 +261,20 @@ int main(int argc, char **argv)
         ret = ble_scan(&link, seconds, &stop_requested); /* 执行限时发现。 */
         goto out; /* 展示完结果后结束。 */
     }
-    if (0 > recording_start(&recording, root)) { /* 收音准备好之前就建立有界队列。 */
+    if (0 != capture && 0 > recording_start(&recording, root)) { /* 收音前准备队列，撤回许可时无需可写磁盘。 */
         fprintf(stderr, "录音后台初始化失败，请查看此前的目录、内存或 pthread 错误。\n"); /* 不把线程返回码误解释成 errno。 */
         goto out; /* 不在没有消费者时订阅。 */
     }
-    if (0 > ble_connect(&link, address, &stop_requested)) /* 指定设备和协议都通过后才会取得通知 FD。 */
+    if (0 > ble_connect(&link, address, pair, capture, &stop_requested)) /* 核验目标服务后按需完成配对与加密握手。 */
         goto out; /* 后台尚未收到包，不创建空片段。 */
+    if (0 == capture) { /* 关闭许可后无需等待音频。 */
+        ret = 0; /* 此时已经核对眼镜的关闭应答。 */
+        goto out; /* 直接清理连接和空录音队列。 */
+    }
+    if (manual && 0 == link.capture_allowed) { /* OMI 关闭采集时不发送录音控制。 */
+        fprintf(stderr, "眼镜当前关闭采集。如需开始录音，请明确加上 --capture=on。\n"); /* 保持授权和录音两项操作可见。 */
+        goto out; /* 本次没有录音请求。 */
+    }
     ret = receive_loop(&link, recording, seconds, manual); /* 主线程只负责接收和控制。 */
     recording = NULL; /* receive_loop 已排空、join 并释放后台状态。 */
 out:

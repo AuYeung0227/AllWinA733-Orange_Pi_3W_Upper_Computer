@@ -284,6 +284,7 @@ M0 是可交付基础工程，不包含扫描、连接、录音或屏幕功能�
 - [x] 新增/修改语句逐句中文注释，约束写入 AGENTS.md。
 - [x] x64 与 ARM64 原生构建、17 项 CLI、协议/WAV 分段和 9 个隔离 BlueZ 场景通过。
 - [x] 两种架构上的 ASan/UBSan 通过，实际源码基线与证据见 docs/VALIDATION.md。
+- [x] 适配 OMI 加密固件的握手与显式采集许可，目标板上的隔离 BlueZ 测试通过。
 
 - [ ] 实际板子编译通过，扫描并连接眼镜，验证 codec 与实际 MTU >= 166。
 - [ ] 手动录音 10 分钟，停止后得到可播放、格式及样本数匹配实际接收帧的 WAV。
@@ -343,3 +344,4 @@ M0 是可交付基础工程，不包含扫描、连接、录音或屏幕功能�
 - [Linux Input 文档](https://docs.kernel.org/input/)
 - [FreeType](https://freetype.org/freetype2/docs/)
 - [ALSA C API](https://www.alsa-project.org/alsa-doc/alsa-lib/)
+

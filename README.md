@@ -22,6 +22,8 @@ make check
 
 扫描出眼镜后，按部署指南填写地址并使用 --manual 联调。连接本身不自动开始录音；运行中输入 start / stop / auto / standby，回车发送，quit 只退出本机。
 
+使用 OMI `9d9ed5e` 固件时，先按部署指南核对单一绑定所有者和采集许可。上位机提供 `--pair` 与 `--capture=on|off`，以眼镜确认的授权状态为准。
+
 ## 使用的 C 风格
 
 遵循用户安装的 embedded-linux-c-style：
@@ -72,3 +74,4 @@ WAV 正式完成前使用 audio.wav.pending。原始包先写入，解码错误�
 - [来源与依赖核查](docs/PROVENANCE.md)
 
 M0/M1 基础源码独立编写，不复制上游私有历史或教材源码。录音、转写、声纹和凭据不作为源码提交。协议兼容性参考 [原 Smart-Glass](https://github.com/AuYeung0227/Smart-Glass) 的 main / 42c9080a8c4ccf6db3defdbb4e4b4b8f4c5b37b6。
+
