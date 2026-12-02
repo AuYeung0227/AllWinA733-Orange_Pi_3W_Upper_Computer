@@ -64,7 +64,10 @@ scan_prefix=$(printf '\346\211\253\346\217\217 BLE \347\234\274\351\225\234')
 LC_ALL=C grep -Fq -- "$scan_prefix" "$test_dir/scan.output"
 stop_server
 
-run_capture normal 0 --manual
+run_capture normal 0 --manual --events
+grep -qx '@SG READY -1' "$test_dir/normal.output"
+grep -qx '@SG RESULT 30 OK' "$test_dir/normal.output"
+grep -qx '@SG AUDIO 1' "$test_dir/normal.output"
 wav=$(find "$test_dir/normal" -name audio.wav -print -quit)
 [ -n "$wav" ]
 [ "$(wc -c < "$wav")" -eq 1964 ]
@@ -76,9 +79,10 @@ wav=$(find "$test_dir/drop" -name audio.wav -print -quit)
 grep -q '"incomplete": true' "$(dirname "$wav")/metadata.json"
 
 for mode in bad_codec low_mtu no_acquire malformed control_error bad_opus; do
-    run_capture "$mode" 1 --manual
+    run_capture "$mode" 1 --manual --events
     [ -z "$(find "$test_dir/$mode" -name audio.wav -print -quit)" ]
 done
+grep -qx '@SG RESULT 30 ERROR' "$test_dir/control_error.output"
 pending=$(find "$test_dir/bad_opus" -name audio.wav.pending -print -quit)
 [ -n "$pending" ]
 grep -q '"status": "error"' "$(dirname "$pending")/metadata.json"
@@ -89,12 +93,14 @@ run_capture omi_unpaired 1 --manual
 run_capture omi_query 1 --manual
 grep -q -- '--capture=on' "$test_dir/omi_query.output"
 [ -z "$(find "$test_dir/omi_query" -name audio.wav -print -quit)" ]
-run_capture omi_on 0 --pair --capture=on --manual
+run_capture omi_on 0 --pair --capture=on --manual --events
+grep -qx '@SG READY 1' "$test_dir/omi_on.output"
 wav=$(find "$test_dir/omi_on" -name audio.wav -print -quit)
 [ -n "$wav" ]
 [ "$(wc -c < "$wav")" -eq 1964 ]
 run_capture omi_off 0 --capture=off
 [ ! -e "$test_dir/omi_off" ]
+! grep -q '^@SG ' "$test_dir/omi_off.output"
 
 printf 'PASS: isolated BlueZ scan, Unix FD/MTU, control, WAV, HUP drain and refusal cases\n'
 printf 'PASS: OMI pairing, capture authorization, encrypted setup and WAV\n'

@@ -646,6 +646,7 @@ int ble_control(struct ble_link *link, uint8_t command)
     dbus_message_unref(message); /* 总线已经持有发送所需的引用。 */
     if (!ok || NULL == link->pending_control) /* 内存不足等未能建立在途请求。 */
         return -1; /* 不静默重复发送。 */
+    link->pending_value = command; /* 保存命令字节供主循环关联应答。 */
     printf("控制 0x%02x 已提交，等待写入应答。\n", command); /* 与真实完成状态明确区分。 */
     return 0; /* 仅表示控制已进入发送队列。 */
 }
@@ -653,7 +654,7 @@ int ble_control(struct ble_link *link, uint8_t command)
 int ble_control_result(struct ble_link *link)
 {
     DBusMessage *reply = NULL; /* 接收已经完成的异步回复。 */
-    int ret = 0; /* 默认没有失败。 */
+    int ret = 1; /* 执行到应答路径时默认有一个成功结果。 */
 
     if (NULL == link->pending_control || !dbus_pending_call_get_completed(link->pending_control)) /* 未完成时不阻塞主循环。 */
         return 0; /* 音频接收继续进行。 */

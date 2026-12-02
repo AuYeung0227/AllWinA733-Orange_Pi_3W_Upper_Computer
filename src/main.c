@@ -31,6 +31,7 @@ static void print_usage(const char *program)
     printf("  --record-dir=Recordings        接收文件保存根目录\n"); /* 根目录可配置，不写死用户路径。 */
     printf("  --seconds=秒                  连接时限，0 表示等 Ctrl+C\n"); /* 到时只结束本机接收。 */
     printf("  --adapter=hci0                指定蓝牙控制器\n"); /* 多控制器时由用户明确选择。 */
+    printf("  --events                      为本地界面输出 ASCII 接收状态\n"); /* 只增加输出，不额外发送蓝牙命令。 */
     printf("连接后输入 start/stop/auto/standby，回车发送；quit 只退出本机接收。\n"); /* 不把退出本机当成眼镜停止。 */
     printf("M1 软件尚需真实眼镜验证 MTU、持续录音与无线稳定性。\n"); /* 自动化测试不能代替无线验收。 */
 }
@@ -50,7 +51,13 @@ static int parse_seconds(const char *text, unsigned int *seconds)
     return 0; /* 数值可以作为时间配置。 */
 }
 
-static int receive_loop(struct ble_link *link, struct recording *recording, unsigned int seconds, int manual)
+static void print_control_event(uint8_t value, int ok)
+{
+    printf("@SG RESULT %02x %s\n", (unsigned int)value, ok ? "OK" : "ERROR"); /* 让界面将应答与对应命令关联。 */
+    fflush(stdout); /* 界面用管道读取时也立即收到状态。 */
+}
+
+static int receive_loop(struct ble_link *link, struct recording *recording, unsigned int seconds, int manual, int events)
 {
     struct pollfd fds[2] = {{0}}; /* 分别等待通知和可选的交互终端。 */
     uint8_t packet[AUDIO_PACKET_MAX + 1]; /* 多一字节识别超长通知。 */
@@ -64,7 +71,13 @@ static int receive_loop(struct ble_link *link, struct recording *recording, unsi
     unsigned long long received = 0; /* 主线程独占接收计数，不与文件线程直接共享。 */
     const char *reason = "receiver_exit"; /* 本机主动结束默认不是完整眼镜会话证明。 */
 
+    if (events) { /* 只在已经取得音频链路后通知界面。 */
+        printf("@SG READY %d\n", link->capture_allowed); /* -1 表示旧固件，零和一表示已读取的采集许可。 */
+        fflush(stdout); /* 让界面立即显示当前状态。 */
+    }
     if (manual && 0 > ble_control(link, 0x30)) { /* 只有明确指定 manual 才请求手动开始。 */
+        if (events) /* 提交失败也要让等待状态的调用方得到结果。 */
+            print_control_event(0x30, 0); /* 没有在途控制命令。 */
         recording_stop(recording, "control_submit_failed", 1); /* 无法提交时仍回收后台资源。 */
         return -1; /* 提交失败不能因正常释放资源而报告成功。 */
     }
@@ -84,7 +97,10 @@ static int receive_loop(struct ble_link *link, struct recording *recording, unsi
             failed = 1; /* 记录连接异常。 */
             break; /* 进入统一收尾。 */
         }
-        if (0 > ble_control_result(link)) /* 只检查已经完成的控制，失败不自动重发。 */
+        ret = ble_control_result(link); /* 非阻塞检查已经完成的控制。 */
+        if (events && 0 != ret) /* 只有已完成的调用才产生应答事件。 */
+            print_control_event(link->pending_value, 0 < ret); /* 应答只代表蓝牙写入结果。 */
+        if (0 > ret) /* 失败记录到退出码，不发送重复命令。 */
             failed = 1; /* 保持接收，但进程最终不能把失败命令报告成全部成功。 */
         fds[0].fd = link->notify_fd; /* 音频通知所有权已经由 AcquireNotify 取得。 */
         fds[0].events = POLLIN; /* HUP/ERR 由 poll 自动返回。 */
@@ -125,6 +141,10 @@ static int receive_loop(struct ble_link *link, struct recording *recording, unsi
                     goto out; /* 后台保留已接收的有效前缀。 */
                 }
                 received++; /* 只统计已经成功投递的通知。 */
+                if (events && (1 == received || 0 == received % 50)) { /* 第一包立即显示，其余按 50 包汇报。 */
+                    printf("@SG AUDIO %llu\n", received); /* 表示收到并排队的包数，不代表已经全部保存。 */
+                    fflush(stdout); /* 界面不必等到缓冲区写满。 */
+                }
                 if (0 == received % 50) /* 每约一秒输出一次，避免逐包刷屏。 */
                     printf("已投递音频通知：%llu\n", received); /* 这不是全链路完整性保证。 */
             }
@@ -147,9 +167,11 @@ static int receive_loop(struct ble_link *link, struct recording *recording, unsi
                         fprintf(stderr, "控制行过长，整行未发送。\n"); /* 明确告诉用户该行被拒绝。 */
                     else if (!strcmp(command, "quit")) /* quit 只结束本机接收。 */
                         goto out; /* 不隐式发送 stop。 */
-                    else if (0 == protocol_control(command, &value)) /* 仅识别四个明确操作。 */
-                        ble_control(link, value); /* 异步请求，后续 poll 继续接收音频。 */
-                    else if (0 < used) /* 空行不显示无意义错误。 */
+                    else if (0 == protocol_control(command, &value)) { /* 仅识别四个明确操作。 */
+                        ret = ble_control(link, value); /* 异步请求，后续 poll 继续接收音频。 */
+                        if (events && 0 > ret) /* 已有其他在途请求等情况视为本次提交失败。 */
+                            print_control_event(value, 0); /* 解除界面对本次控制的等待。 */
+                    } else if (0 < used) /* 空行不显示无意义错误。 */
                         fprintf(stderr, "请输入 start、stop、auto、standby 或 quit。\n"); /* 不执行任意文本。 */
                     used = 0; /* 下一行重新累积。 */
                     discard = 0; /* 清除本行溢出状态。 */
@@ -175,7 +197,7 @@ int main(int argc, char **argv)
     const char *storage = ".", *root = "Recordings", *adapter = "hci0", *address = NULL; /* 用户可覆盖的路径与控制器。 */
     enum { NONE, HELP, VERSION, CHECK, SCAN, CONNECT } action = NONE; /* 每次只执行一种顶层操作。 */
     int options = 0, manual = 0, i, next, ret = -1; /* 参数出现位图和最终结果。 */
-    int pair = 0, capture = -1; /* 配对需显式请求，负值代表只读取采集许可。 */
+    int pair = 0, capture = -1, events = 0; /* 配对和事件须显式开启，负值表示只读取许可。 */
     unsigned int seconds = 0; /* 连接默认无时限，扫描默认另行设置为十秒。 */
     struct ble_link link = {0}; /* 当前主线程独占的蓝牙资源。 */
     struct recording *recording = NULL; /* 文件线程创建成功后才非空。 */
@@ -214,6 +236,8 @@ int main(int argc, char **argv)
             capture = 1; /* 请求眼镜允许采集。 */
         } else if (0 > capture && !strcmp(argv[i], "--capture=off")) { /* 关停请求与开启互斥。 */
             capture = 0; /* 请求眼镜撤回采集许可。 */
+        } else if (!strcmp(argv[i], "--events") && !events) { /* 每次命令只声明一次状态输出。 */
+            events = 1; /* 启用给本地界面解析的状态行。 */
         } else { /* 未知、空值或重复选项均在副作用发生前拒绝。 */
             fprintf(stderr, "参数无效或重复：%s；请查看 --help\n", argv[i]); /* 显示具体输入位置。 */
             return 2; /* 保持参数错误退出码。 */
@@ -229,6 +253,7 @@ int main(int argc, char **argv)
     if (((options & 1) && CHECK != action) || ((options & 2 || manual) && CONNECT != action) ||
         ((options & 12) && SCAN != action && CONNECT != action) ||
         ((pair || 0 <= capture) && CONNECT != action) || (manual && 0 == capture) ||
+        (events && (CONNECT != action || 0 == capture)) ||
         (CONNECT == action && !protocol_address_valid(address))) { /* 检查选项与动作的组合。 */
         fprintf(stderr, "选项与操作不匹配，或连接地址格式错误。\n"); /* 不访问错误设备路径。 */
         return 2; /* 参数错误保持无副作用。 */
@@ -275,7 +300,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "眼镜当前关闭采集。如需开始录音，请明确加上 --capture=on。\n"); /* 保持授权和录音两项操作可见。 */
         goto out; /* 本次没有录音请求。 */
     }
-    ret = receive_loop(&link, recording, seconds, manual); /* 主线程只负责接收和控制。 */
+    ret = receive_loop(&link, recording, seconds, manual, events); /* 主线程只负责接收和控制。 */
     recording = NULL; /* receive_loop 已排空、join 并释放后台状态。 */
 out:
     if (0 <= link.notify_fd) { /* 初始化失败可能已经取得通知资源。 */

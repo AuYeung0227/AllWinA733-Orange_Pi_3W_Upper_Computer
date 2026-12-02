@@ -1,0 +1,24 @@
+# 阶段版本和验收记录
+
+每个已保存的 M 阶段使用独立版本分支。后面的版本保留前一阶段的功能。开发和修复在其他分支上继续，已保存版本保留对应的 Git 提交，方便复现。
+
+| 阶段 | 版本 | 已验证内容 |
+|---|---|---|
+| M0 | `versions/v0.0.1-m0` | ARM64 环境检查和命令行，真实香橙派终端验证 |
+| M1 | `versions/v0.1.0-m1` | OMI 加密和采集许可、蓝牙模拟收包、控制应答、Opus 解码、WAV 保存、界面状态行 |
+
+M1 在 Orange Pi Zero 3W 上运行 `make check`，并使用 AddressSanitizer 和 UndefinedBehaviorSanitizer 再跑一次。测试使用隔离的 BlueZ 服务和合成音频。真实配对、实际 MTU、短录和长录留到统一验收。
+
+## 更换测试版本
+
+以下示例切换到 M1。建议先保存本地源码改动再切换。
+
+```bash
+git fetch origin
+git switch --detach origin/versions/v0.1.0-m1
+make -j2
+make check
+./build/smartglass_upper --version
+```
+
+首次克隆后可按同样步骤切换其他版本。版本保存在分支上，历史录音仍保留在运行时指定的目录。

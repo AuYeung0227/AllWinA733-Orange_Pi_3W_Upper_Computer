@@ -69,6 +69,7 @@ WAV 正式完成前使用 audio.wav.pending。原始包先写入，解码错误�
 ## 文档与验证
 
 - [开发计划](DEVELOPMENT_PLAN.md)
+- [阶段版本和验收记录](docs/MILESTONES.md)
 - [M1 实现、资源所有权与限制](docs/M1.md)
 - [验证记录](docs/VALIDATION.md)
 - [来源与依赖核查](docs/PROVENANCE.md)

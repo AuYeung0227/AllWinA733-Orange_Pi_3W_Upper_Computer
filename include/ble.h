@@ -14,6 +14,7 @@ struct ble_link {
     int capture_allowed; /* OMI 确认的采集许可，旧固件不报告时为负值。 */
     unsigned int mtu; /* 实际返回的协商 MTU，不是预设值。 */
     DBusPendingCall *pending_control; /* 控制应答异步等待，避免阻塞音频读取。 */
+    uint8_t pending_value; /* 当前异步应答对应的命令字节。 */
     int discovering, owns_connection; /* 只回收本进程建立的发现/连接。 */
 };
 
@@ -22,7 +23,7 @@ int ble_scan(struct ble_link *link, unsigned int seconds, const volatile sig_ato
 int ble_connect(struct ble_link *link, const char *address, int pair, int capture,
                 const volatile sig_atomic_t *stop); /* 发现服务、按需握手并取得音频 FD。 */
 int ble_control(struct ble_link *link, uint8_t command); /* 有响应写入单个控制字节。 */
-int ble_control_result(struct ble_link *link); /* 主循环检查已完成应答，不阻塞等待。 */
+int ble_control_result(struct ble_link *link); /* 返回一表示应答成功，零表示尚无应答，负值表示失败。 */
 void ble_close(struct ble_link *link); /* 按已取得资源释放 FD、连接和总线。 */
 
 #endif

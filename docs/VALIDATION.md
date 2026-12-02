@@ -1,5 +1,11 @@
 # 验证记录
 
+## M1 状态接口与兼容版本（2026-12-02）
+
+- 在 Orange Pi Zero 3W 上以 ARM64 GCC `-Werror` 执行 `make check`，23 项 CLI、WAV/分段、隔离 BlueZ 和 OMI 许可用例通过。
+- 同一块板的 AddressSanitizer 与 UndefinedBehaviorSanitizer 重跑也通过。状态行覆盖旧固件、OMI 已允许采集、控制成功和控制错误。
+- 真实眼镜连接、实际 MTU 和持续录音留到统一验收。阶段分支与使用方式见 [阶段版本和验收记录](MILESTONES.md)。
+
 ## OMI 加密协议适配（2026-12-02）
 
 - 在 Orange Pi Zero 3W 上用 GCC ARM64 `-Werror` 编译，20 项 CLI、协议/WAV/分段和旧版隔离 BlueZ 测试通过。
