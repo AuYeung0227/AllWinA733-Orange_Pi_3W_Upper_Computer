@@ -1,22 +1,32 @@
 #include <stdio.h> /* 输出用法和错误。 */
+#include <signal.h> /* 允许用户提前结束 DRM 显示测试。 */
 #include <stdlib.h> /* 使用标准进程退出码。 */
 #include <string.h> /* 匹配命令行选项。 */
 #include "screen_drm.h" /* 查询 KMS 接口和显示模式。 */
 #include "screen_fb.h" /* 打开、检查和绘制 FrameBuffer。 */
 
+static volatile sig_atomic_t stop_requested; /* 信号回调仅设置标记，显示资源由 main 释放。 */
+
+static void screen_stop_handler(int number)
+{
+    (void)number; /* 两种退出信号使用同一条清理路径。 */
+    stop_requested = 1; /* 在信号上下文只执行安全的标志赋值。 */
+}
+
 static void screen_usage(FILE *out)
 {
     fprintf(out, "用法：smartglass_screen --check | --pattern [--fb=/dev/fb0]\n"); /* 显示两个互斥操作及可选的设备节点。 */
     fprintf(out, "  --check    查询显示参数，不写入屏幕\n"); /* 无实体接屏时也可检查节点。 */
-    fprintf(out, "  --pattern  覆盖可见画面，绘制色条、边框及中心十字\n"); /* 说明测试图会改变屏幕内容。 */
-    fprintf(out, "  --check --drm=/dev/dri/card0  查询 KMS 连接器和模式\n"); /* DRM 路径目前提供只读诊断。 */
+    fprintf(out, "  --pattern  绘制色条、边框及中心十字\n"); /* 两类显示节点都使用同一种测试图。 */
+    fprintf(out, "  --drm=/dev/dri/card0         选择 DRM 查询或临时 HDMI 测试图\n"); /* 协助在没有 FrameBuffer 的镜像测试显示。 */
 }
 
 int main(int argc, char **argv)
 {
     const char *path = NULL; /* 用户可以明确指定 FrameBuffer 节点。 */
-    const char *drm_path = NULL; /* 指定 DRM 主节点时进入 KMS 查询。 */
+    const char *drm_path = NULL; /* 指定 DRM 主节点时使用 KMS 诊断或绘制。 */
     struct screen_fb screen; /* 仅本进程持有屏幕设备与映射。 */
+    struct sigaction action = {0}; /* DRM 输出需要受控的提前退出路径。 */
     int i, mode = -1; /* 操作初始未选择，零为查询，一为测试图。 */
 
     if (2 == argc && !strcmp(argv[1], "--help")) { /* 单独请求帮助时不访问设备。 */
@@ -42,11 +52,18 @@ int main(int argc, char **argv)
         return EXIT_FAILURE; /* 无选项时以错误码退出。 */
     }
     if (NULL != drm_path) { /* 指定 DRM 时只访问 DRM 主节点。 */
-        if (mode || NULL != path) { /* 当前 DRM 只支持查询，也不能同时指定 FrameBuffer。 */
+        if (NULL != path) { /* DRM 与 FrameBuffer 节点只能选一个。 */
             screen_usage(stderr); /* 给出允许的组合。 */
             return EXIT_FAILURE; /* 不以不明配置操作显示设备。 */
         }
-        return 0 == screen_drm_check(drm_path) ? EXIT_SUCCESS : EXIT_FAILURE; /* 回传 KMS 诊断结果。 */
+        if (!mode) /* 查询模式不会修改屏幕。 */
+            return 0 == screen_drm_check(drm_path) ? EXIT_SUCCESS : EXIT_FAILURE; /* 回传 KMS 诊断结果。 */
+        action.sa_handler = screen_stop_handler; /* 让 Ctrl+C 和 TERM 都走正常释放。 */
+        if (0 > sigemptyset(&action.sa_mask) || 0 > sigaction(SIGINT, &action, NULL) || 0 > sigaction(SIGTERM, &action, NULL)) { /* 在改变屏幕前确认已经安装处理函数。 */
+            perror("install screen signal handler"); /* 保留系统调用失败原因。 */
+            return EXIT_FAILURE; /* 退出时尚未打开设备。 */
+        }
+        return 0 == screen_drm_pattern(drm_path, &stop_requested) ? EXIT_SUCCESS : EXIT_FAILURE; /* 等待测试结束并恢复空闲输出。 */
     }
     if (NULL == path) /* 未指定路径时尝试首个常见设备节点。 */
         path = "/dev/fb0"; /* 可通过 --fb 选择实际设备。 */

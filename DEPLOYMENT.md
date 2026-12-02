@@ -103,7 +103,9 @@ make check-screen
 
 `HDMI-A-1` 应报告 `connected`。确认模式列表是否包含 `1024x600`。若使用另一镜像或板卡，先通过 `ls /sys/class/drm` 确认 HDMI 连接器所属的卡，再填写路径。
 
-有 `/dev/fb0` 的系统也可以执行 `./build/smartglass_screen --check --fb=/dev/fb0`。需要显示测试图时改用 `--pattern`，程序会覆盖 FrameBuffer 当前可见区域。DRM/KMS 目前提供只读诊断。
+DRM 检测到已接的 HDMI 后，可在空闲输出上运行 `./build/smartglass_screen --pattern --drm=/dev/dri/card0`。程序优先使用屏幕报告的 1024×600 模式，显示色条八秒后释放输出，也可按 Ctrl+C 提前结束。已经被桌面或其他程序占用的 HDMI 会提示错误。
+
+有 `/dev/fb0` 的系统也可以执行 `./build/smartglass_screen --check --fb=/dev/fb0`。需要显示测试图时改用 `--pattern`，程序会覆盖 FrameBuffer 当前可见区域。
 
 ## 7. 换到其他 C 项目时
 

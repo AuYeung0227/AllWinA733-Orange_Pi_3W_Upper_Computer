@@ -5,6 +5,7 @@
 - 实际 Orange Pi Zero 3W 使用 `6.6.98-vendor-sun60iw2` 内核，原生 GCC 以 `-Werror` 构建并运行诊断工具。
 - 只读查询 `/dev/dri/card0` 返回两个显示控制器，驱动报告支持软件绘制缓冲，`HDMI-A-1` 当时未接屏，报告 `disconnected`，模式数为 0。渲染节点查询返回错误，缺少 `/dev/fb0` 时报告设备不存在。
 - 同一块板上的模拟显存测试覆盖 RGB565、BGR888、BGRA8888、虚拟页偏移、行填充、只读查询和非法参数拒绝。
+- HDMI 测试图通过板端 ARM64 `-Werror` 构建和 `make check-screen`。在 `HDMI-A-1` 断开时，`--pattern --drm=/dev/dri/card0` 报告没有可用的 HDMI 并返回错误，未设置显示模式。
 - 1024×600 实体显示、触摸、中文字体和录音界面待接屏联调。
 
 ## 0.1.0-m1（2026-12-01）
