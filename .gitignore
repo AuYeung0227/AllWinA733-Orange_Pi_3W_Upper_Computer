@@ -42,6 +42,7 @@ config.local.*
 *.log
 *.tmp
 *.pending
+audio.checkpoint
 .DS_Store
 Thumbs.db
 

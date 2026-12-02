@@ -36,7 +36,7 @@ help_prefix=$(printf '\347\224\250\346\263\225\357\274\232')
 LC_ALL=C grep -Fq -- "$help_prefix" "$output"
 check_status 0 "default help" "$@"
 check_status 0 "version" "$@" --version
-grep -q '0.1.0-m1' "$output"
+grep -q '0.2.0-m2' "$output"
 
 # 错误参数必须失败，不能静默执行或报告成功。
 check_status 2 "unknown option" "$@" --not-an-option
@@ -56,6 +56,13 @@ check_status 2 "capture off with manual" "$@" --connect=02:00:00:00:00:01 --manu
 check_status 2 "events without connect" "$@" --events
 check_status 2 "duplicate events" "$@" --connect=02:00:00:00:00:01 --events --events
 check_status 2 "events while disabling capture" "$@" --connect=02:00:00:00:00:01 --events --capture=off
+check_status 2 "segment limit without connect" "$@" --scan --segment-seconds=5
+check_status 2 "zero segment duration" "$@" --connect=02:00:00:00:00:01 --segment-seconds=0
+check_status 2 "duplicate segment duration" "$@" --connect=02:00:00:00:00:01 --segment-seconds=1 --segment-seconds=2
+check_status 2 "recover mode conflict" "$@" --recover --scan
+check_status 2 "recover has no BLE options" "$@" --recover --adapter=hci0
+check_status 0 "recover without old recordings" "$@" --recover "--record-dir=$test_dir/recover-absent"
+[ ! -e "$test_dir/recover-absent" ]
 
 # 路径中的空格和分号必须保持普通参数；环境检查不能创建录音或修改文件。
 storage="$test_dir/space and ; literal"

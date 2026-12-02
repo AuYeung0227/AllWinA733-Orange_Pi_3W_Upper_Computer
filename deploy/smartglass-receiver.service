@@ -1,0 +1,26 @@
+[Unit]
+Description=Smart Glass headless BLE receiver
+# 连接失败后有限重试，避免蓝牙或磁盘故障导致持续重启。
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=exec
+EnvironmentFile=%h/.config/smartglass/receiver.env
+StateDirectory=smartglass-recordings
+StateDirectoryMode=0700
+UMask=0077
+StandardInput=null
+NoNewPrivileges=yes
+# 恢复使用同一个录音目录。校验失败时向 journal 报错并暂停连接。
+ExecStartPre=%h/.local/bin/smartglass_upper --recover "--record-dir=${STATE_DIRECTORY}"
+# 只订阅已有录音通知，启动和重启均不发送录音控制。
+ExecStart=%h/.local/bin/smartglass_upper "--connect=${GLASSES_ADDRESS}" "--record-dir=${STATE_DIRECTORY}"
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=15s
+TimeoutStartSec=5min
+TimeoutStopSec=30s
+
+[Install]
+WantedBy=default.target

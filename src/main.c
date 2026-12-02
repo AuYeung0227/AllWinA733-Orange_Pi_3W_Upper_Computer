@@ -7,6 +7,7 @@
 #include <sys/socket.h> /* 按通知数据包接收音频。 */
 #include <unistd.h> /* 终端读取和 FD 关闭。 */
 #include "app.h" /* 当前版本常量。 */
+#include "archive.h" /* 启动离线归档恢复。 */
 #include "ble.h" /* BlueZ 通信。 */
 #include "env_check.h" /* 保留 M0 只读检查。 */
 #include "protocol.h" /* 地址和控制校验。 */
@@ -22,13 +23,15 @@ static void stop_handler(int signal_number)
 
 static void print_usage(const char *program)
 {
-    printf("用法：%s --help | --version | --check | --scan | --connect=地址\n", program); /* 每次只选择一个操作。 */
+    printf("用法：%s --help | --version | --check | --scan | --connect=地址 | --recover\n", program); /* 每次只选择一个操作。 */
     printf("  --check [--storage-path=目录]   M0 只读环境检查\n"); /* 兼容之前的部署流程。 */
     printf("  --scan [--seconds=10]          限时扫描兼容眼镜\n"); /* 扫描只展示候选，不自动连接。 */
     printf("  --connect=地址 [--manual]      连接并接收，manual 明确请求手动录音\n"); /* 默认只订阅，不启动录音。 */
     printf("  --pair                        在指定 OMI 眼镜尚未配对时请求配对\n"); /* 蓝牙配对独立于录音。 */
     printf("  --capture=on|off              显式更改 OMI 的采集许可，省略时仅查询\n"); /* 不因连接自动开启采集。 */
     printf("  --record-dir=Recordings        接收文件保存根目录\n"); /* 根目录可配置，不写死用户路径。 */
+    printf("  --recover [--record-dir=目录]  离线恢复已提交的音频前缀\n"); /* 恢复不会访问蓝牙或修改原始文件。 */
+    printf("  --segment-seconds=%u         每个录音片段的有效音频秒数上限\n", RECORDING_DEFAULT_SEGMENT_SECONDS); /* 显示长期收音的换卷阈值。 */
     printf("  --seconds=秒                  连接时限，0 表示等 Ctrl+C\n"); /* 到时只结束本机接收。 */
     printf("  --adapter=hci0                指定蓝牙控制器\n"); /* 多控制器时由用户明确选择。 */
     printf("  --events                      为本地界面输出 ASCII 接收状态\n"); /* 只增加输出，不额外发送蓝牙命令。 */
@@ -195,10 +198,11 @@ out:
 int main(int argc, char **argv)
 {
     const char *storage = ".", *root = "Recordings", *adapter = "hci0", *address = NULL; /* 用户可覆盖的路径与控制器。 */
-    enum { NONE, HELP, VERSION, CHECK, SCAN, CONNECT } action = NONE; /* 每次只执行一种顶层操作。 */
+    enum { NONE, HELP, VERSION, CHECK, SCAN, CONNECT, RECOVER } action = NONE; /* 每次只执行一种顶层操作。 */
     int options = 0, manual = 0, i, next, ret = -1; /* 参数出现位图和最终结果。 */
     int pair = 0, capture = -1, events = 0; /* 配对和事件须显式开启，负值表示只读取许可。 */
     unsigned int seconds = 0; /* 连接默认无时限，扫描默认另行设置为十秒。 */
+    unsigned int segment_seconds = RECORDING_DEFAULT_SEGMENT_SECONDS; /* 片段时长按收到的有效音频累计。 */
     struct ble_link link = {0}; /* 当前主线程独占的蓝牙资源。 */
     struct recording *recording = NULL; /* 文件线程创建成功后才非空。 */
     struct sigaction signal_action = {0}, old_int = {0}, old_term = {0}; /* 保存并恢复原信号处理。 */
@@ -214,6 +218,8 @@ int main(int argc, char **argv)
             next = CHECK; /* 检查不创建录音目录。 */
         else if (!strcmp(argv[i], "--scan")) /* 显式请求限时扫描。 */
             next = SCAN; /* 不自动挑选设备。 */
+        else if (!strcmp(argv[i], "--recover")) /* 单独扫描已落盘的录音检查点。 */
+            next = RECOVER; /* 在连接蓝牙之前处理此离线操作。 */
         else if (!strncmp(argv[i], "--connect=", 10)) { /* 精确指定要连接的地址。 */
             next = CONNECT; /* 连接入口不等于开始录音。 */
             address = argv[i] + 10; /* 引用参数文本，不动态分配。 */
@@ -238,6 +244,9 @@ int main(int argc, char **argv)
             capture = 0; /* 请求眼镜撤回采集许可。 */
         } else if (!strcmp(argv[i], "--events") && !events) { /* 每次命令只声明一次状态输出。 */
             events = 1; /* 启用给本地界面解析的状态行。 */
+        } else if (!strncmp(argv[i], "--segment-seconds=", 18) && !(options & 16) &&
+                   0 == parse_seconds(argv[i] + 18, &segment_seconds) && 0 < segment_seconds) { /* 上限必须是非零的有效秒数。 */
+            options |= 16; /* 同一命令不重复设置。 */
         } else { /* 未知、空值或重复选项均在副作用发生前拒绝。 */
             fprintf(stderr, "参数无效或重复：%s；请查看 --help\n", argv[i]); /* 显示具体输入位置。 */
             return 2; /* 保持参数错误退出码。 */
@@ -250,7 +259,8 @@ int main(int argc, char **argv)
             action = next; /* 保存唯一动作。 */
         }
     }
-    if (((options & 1) && CHECK != action) || ((options & 2 || manual) && CONNECT != action) ||
+    if (((options & 1) && CHECK != action) || ((options & 16 || manual) && CONNECT != action) ||
+        ((options & 2) && CONNECT != action && RECOVER != action) ||
         ((options & 12) && SCAN != action && CONNECT != action) ||
         ((pair || 0 <= capture) && CONNECT != action) || (manual && 0 == capture) ||
         (events && (CONNECT != action || 0 == capture)) ||
@@ -268,6 +278,8 @@ int main(int argc, char **argv)
     }
     if (CHECK == action) /* 只读基础检查仍不初始化 BLE。 */
         return 0 > env_check(storage) ? 1 : 0; /* 保持 M0 的失败语义。 */
+    if (RECOVER == action) /* 本地恢复无需连接系统总线。 */
+        return 0 > archive_recover(root) ? 1 : 0; /* 二进制退出状态供启动服务检查。 */
     if (SCAN == action && !(options & 8)) /* 扫描未指定时限。 */
         seconds = 10; /* 使用明确的十秒默认值。 */
     if (SCAN == action && 0 == seconds) /* 不允许无限发现占用资源。 */
@@ -286,7 +298,7 @@ int main(int argc, char **argv)
         ret = ble_scan(&link, seconds, &stop_requested); /* 执行限时发现。 */
         goto out; /* 展示完结果后结束。 */
     }
-    if (0 != capture && 0 > recording_start(&recording, root)) { /* 收音前准备队列，撤回许可时无需可写磁盘。 */
+    if (0 != capture && 0 > recording_start(&recording, root, segment_seconds * (AUDIO_RATE / AUDIO_SAMPLES))) { /* 收音按帧数换卷，撤回许可时无需写盘。 */
         fprintf(stderr, "录音后台初始化失败，请查看此前的目录、内存或 pthread 错误。\n"); /* 不把线程返回码误解释成 errno。 */
         goto out; /* 不在没有消费者时订阅。 */
     }

@@ -43,18 +43,20 @@ run_capture()
 {
     mode=$1
     expected=$2
-    shift 2
+    case_name=$3
+    shift 3
     start_server "$mode"
     set +e
-    "$program" --connect=02:00:00:00:00:01 --seconds=1 "--record-dir=$test_dir/$mode" "$@" >"$test_dir/$mode.output" 2>&1
+    "$program" --connect=02:00:00:00:00:01 --seconds=1 "--record-dir=$test_dir/$case_name" "$@" >"$test_dir/$case_name.output" 2>&1
     status=$?
     set -e
     if [ "$status" -ne "$expected" ]; then
-        cat "$test_dir/$mode.output" >&2
+        cat "$test_dir/$case_name.output" >&2
         cat "$test_dir/$mode.server" >&2
         exit 1
     fi
     stop_server
+    rm -f -- "$ready"
 }
 start_server scan
 "$program" --scan --seconds=1 >"$test_dir/scan.output" 2>&1
@@ -64,7 +66,7 @@ scan_prefix=$(printf '\346\211\253\346\217\217 BLE \347\234\274\351\225\234')
 LC_ALL=C grep -Fq -- "$scan_prefix" "$test_dir/scan.output"
 stop_server
 
-run_capture normal 0 --manual --events
+run_capture normal 0 normal --manual --events
 grep -qx '@SG READY -1' "$test_dir/normal.output"
 grep -qx '@SG RESULT 30 OK' "$test_dir/normal.output"
 grep -qx '@SG AUDIO 1' "$test_dir/normal.output"
@@ -72,14 +74,27 @@ wav=$(find "$test_dir/normal" -name audio.wav -print -quit)
 [ -n "$wav" ]
 [ "$(wc -c < "$wav")" -eq 1964 ]
 
-run_capture drop 1 --manual
+run_capture drop 1 drop --manual
 wav=$(find "$test_dir/drop" -name audio.wav -print -quit)
 [ -n "$wav" ]
 [ "$(wc -c < "$wav")" -eq 83244 ]
 grep -q '"incomplete": true' "$(dirname "$wav")/metadata.json"
 
+# 130 个连续包，按每秒 50 包换卷。仅最后一卷受真实模拟断线影响。
+run_capture drop 1 rollover --manual --segment-seconds=1
+set -- "$test_dir"/rollover/*/*/audio.wav
+[ "$#" -eq 3 ]
+[ "$(wc -c < "$1")" -eq 32044 ]
+[ "$(wc -c < "$2")" -eq 32044 ]
+[ "$(wc -c < "$3")" -eq 19244 ]
+for wav in "$1" "$2"; do
+    grep -q '"reason": "segment_limit"' "$(dirname "$wav")/metadata.json"
+    grep -q '"incomplete": false' "$(dirname "$wav")/metadata.json"
+done
+grep -q '"incomplete": true' "$(dirname "$3")/metadata.json"
+
 for mode in bad_codec low_mtu no_acquire malformed control_error bad_opus; do
-    run_capture "$mode" 1 --manual --events
+    run_capture "$mode" 1 "$mode" --manual --events
     [ -z "$(find "$test_dir/$mode" -name audio.wav -print -quit)" ]
 done
 grep -qx '@SG RESULT 30 ERROR' "$test_dir/control_error.output"
@@ -89,18 +104,19 @@ grep -q '"status": "error"' "$(dirname "$pending")/metadata.json"
 [ -s "$(dirname "$pending")/audio.packets" ]
 
 # 未配对或未授权都不能自动开启采集。撤回不依赖可用的录音目录。
-run_capture omi_unpaired 1 --manual
-run_capture omi_query 1 --manual
+run_capture omi_unpaired 1 omi_unpaired --manual
+run_capture omi_query 1 omi_query --manual
 grep -q -- '--capture=on' "$test_dir/omi_query.output"
 [ -z "$(find "$test_dir/omi_query" -name audio.wav -print -quit)" ]
-run_capture omi_on 0 --pair --capture=on --manual --events
+run_capture omi_on 0 omi_on --pair --capture=on --manual --events
 grep -qx '@SG READY 1' "$test_dir/omi_on.output"
 wav=$(find "$test_dir/omi_on" -name audio.wav -print -quit)
 [ -n "$wav" ]
 [ "$(wc -c < "$wav")" -eq 1964 ]
-run_capture omi_off 0 --capture=off
+run_capture omi_off 0 omi_off --capture=off
 [ ! -e "$test_dir/omi_off" ]
 ! grep -q '^@SG ' "$test_dir/omi_off.output"
 
 printf 'PASS: isolated BlueZ scan, Unix FD/MTU, control, WAV, HUP drain and refusal cases\n'
 printf 'PASS: OMI pairing, capture authorization, encrypted setup and WAV\n'
+printf 'PASS: continuous recording rolls over without losing accepted frames\n'

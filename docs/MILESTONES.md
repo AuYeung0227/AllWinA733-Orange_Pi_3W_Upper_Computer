@@ -6,6 +6,7 @@
 |---|---|---|
 | M0 | `versions/v0.0.1-m0` | ARM64 环境检查和命令行，真实香橙派终端验证 |
 | M1 | `versions/v0.1.0-m1` | OMI 加密和采集许可、蓝牙模拟收包、控制应答、Opus 解码、WAV 保存、界面状态行 |
+| M2 | `versions/v0.2.0-m2` | 连续换卷、模拟中断恢复、低空间、活跃录音保护和可选启动配置 |
 
 M1 在 Orange Pi Zero 3W 上运行 `make check`，并使用 AddressSanitizer 和 UndefinedBehaviorSanitizer 再跑一次。测试使用隔离的 BlueZ 服务和合成音频。真实配对、实际 MTU、短录和长录留到统一验收。
 

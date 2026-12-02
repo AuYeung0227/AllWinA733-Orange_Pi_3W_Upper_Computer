@@ -89,10 +89,14 @@ GLASS_ADDRESS='替换为扫描到的眼镜地址'
 | --record-dir=目录 | 指定保存根目录 |
 | --adapter=hci0 | 指定控制器 |
 | --seconds=30 | 本地连接接收三十秒后退出，不发送 stop |
+| --segment-seconds=1800 | 每卷最多包含 30 分钟有效音频。换卷后继续接收 |
+| --recover --record-dir=目录 | 停止接收后校验并另存已提交的中断音频前缀 |
 | 运行中输入 start / stop / auto / standby | 发送对应控制请求 |
 | 运行中输入 quit | 本机收尾并退出 |
 
 git clone 是首次下载；git pull 只更新源码；make 编译；make check 测试。pull 不会编译、安装依赖或重启服务。
+
+需要中断恢复或开机后台接收时参见 [M2 归档与部署](docs/M2.md)。
 
 ## 5. 常见问题
 

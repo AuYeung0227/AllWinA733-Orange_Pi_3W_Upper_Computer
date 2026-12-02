@@ -10,6 +10,7 @@
 #include <time.h> /* 单调时钟与本地日期。 */
 #include <unistd.h> /* 文件读写和关闭。 */
 #include <opus/opus.h> /* 将每段连续 Opus 解码为 PCM16。 */
+#include "archive.h" /* 与恢复程序共用写入、WAV 格式、检查点及空间检查。 */
 #include "protocol.h" /* 通知格式和帧参数。 */
 #include "recording.h" /* 模块公开接口。 */
 
@@ -34,9 +35,13 @@ struct recording {
     int final_incomplete; /* 连接异常等需要标记不完整。 */
     char root[PATH_MAX]; /* 用户选择的录音根目录。 */
     char clip[PATH_MAX]; /* 当前独立片段目录。 */
+    int root_fd, lock_fd; /* 主线程打开根目录并持锁直到写入线程退出。 */
+    int clip_fd; /* 写入线程用本片段目录提交检查点。 */
     int raw_fd, wav_fd; /* 仅写入线程使用，-1 表示未打开。 */
     OpusDecoder *decoder; /* 每个连续片段使用独立的解码状态。 */
     uint32_t frames; /* 已成功写入的 20ms 音频帧数。 */
+    uint32_t pcm_crc; /* 对完整写入的 PCM 按帧累计 CRC32。 */
+    uint32_t segment_frames; /* 每个 WAV 允许的有效帧数上限。 */
     uint16_t previous, first, last; /* 全连接包号和当前片段包号范围。 */
     int have_previous, incomplete, next_incomplete; /* 连续性与跨分段警示。 */
     int64_t started_ms, last_mono, checkpoint_ms; /* 当前片段接收时间和落盘节拍。 */
@@ -49,26 +54,6 @@ int64_t recording_clock_ms(int realtime)
     if (0 > clock_gettime(realtime ? CLOCK_REALTIME : CLOCK_MONOTONIC, &ts)) /* 按用途选择时钟。 */
         return -1; /* 调用者不能把失败当作有效时间零。 */
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000; /* 纳秒转换为毫秒。 */
-}
-
-static int write_all(int fd, const void *data, size_t size)
-{
-    const uint8_t *bytes = data; /* 从当前尚未写出的字节继续。 */
-    ssize_t count; /* write 可能返回短写或 EINTR。 */
-
-    while (0 < size) { /* 直到全部写出，或者真实错误发生。 */
-        count = write(fd, bytes, size); /* 文件 I/O 只在写入线程执行。 */
-        if (0 > count && EINTR == errno) /* 信号打断时可继续同一剩余数据。 */
-            continue; /* 不把 EINTR 当成成功或缺失。 */
-        if (0 >= count) { /* 零进展同样不能当成完成。 */
-            if (0 == count) /* 为无进展情况提供明确错误原因。 */
-                errno = EIO; /* 表示底层写入未推进。 */
-            return -1; /* 保留未完成文件，不发布正常 WAV。 */
-        }
-        bytes += count; /* 只跳过已真正写出的字节。 */
-        size -= (size_t)count; /* 更新剩余长度。 */
-    }
-    return 0; /* 所有字节已经写出。 */
 }
 
 static int make_directories(const char *path)
@@ -98,33 +83,13 @@ static int make_directories(const char *path)
     return 0; /* 根目录及必要父目录均可用。 */
 }
 
-static void put_u32(uint8_t *data, uint32_t value)
-{
-    unsigned int i; /* WAV 字段固定为四个小端字节。 */
-
-    for (i = 0; i < 4; i++) /* 不依赖 CPU 本身的大小端或结构体对齐。 */
-        data[i] = (uint8_t)(value >> (8 * i)); /* 从低位到高位写出。 */
-}
-
 static int wav_header(struct recording *r)
 {
-    uint8_t header[44] = {0}; /* 标准 PCM WAV 的 44 字节头。 */
-    uint32_t bytes = r->frames * AUDIO_SAMPLES * 2U; /* 单声道 PCM16 每样本两个字节。 */
+    uint8_t header[ARCHIVE_WAV_HEADER_SIZE]; /* 与恢复程序使用同一种 PCM WAV 格式。 */
     size_t done = 0; /* pwrite 已写入的头部字节数。 */
     ssize_t ret; /* 头部更新同样可能被信号打断或短写。 */
 
-    memcpy(header, "RIFF", 4); /* RIFF 文件标识。 */
-    put_u32(header + 4, bytes + 36); /* RIFF 大小不包含最前八字节。 */
-    memcpy(header + 8, "WAVEfmt ", 8); /* WAV 类型与 fmt 子块。 */
-    put_u32(header + 16, 16); /* PCM fmt 子块长度。 */
-    header[20] = 1; /* 音频编码为 PCM。 */
-    header[22] = 1; /* 只有一个声道。 */
-    put_u32(header + 24, AUDIO_RATE); /* 每秒采样数。 */
-    put_u32(header + 28, AUDIO_RATE * 2U); /* 每秒字节数。 */
-    header[32] = 2; /* 单帧的块对齐为两个字节。 */
-    header[34] = 16; /* 每样本 16 位。 */
-    memcpy(header + 36, "data", 4); /* PCM 数据子块。 */
-    put_u32(header + 40, bytes); /* 实际 PCM 数据长度。 */
+    archive_wav_header(header, r->frames); /* 根据已经完整写入的帧数构建头部。 */
     while (done < sizeof(header)) { /* 保证头部全部更新。 */
         ret = pwrite(r->wav_fd, header + done, sizeof(header) - done, (off_t)done); /* 不改变数据写入偏移。 */
         if (0 > ret && EINTR == errno) /* 仅对被打断的系统调用重试。 */
@@ -134,6 +99,30 @@ static int wav_header(struct recording *r)
         done += (size_t)ret; /* 只累计真正完成的字节。 */
     }
     return 0; /* 当前长度已写入头部。 */
+}
+
+static int sync_checkpoint(struct recording *r)
+{
+    if (0 > wav_header(r) || 0 > fsync(r->raw_fd) || 0 > fsync(r->wav_fd)) /* 检查点提交之前，先同步原始包和 PCM。 */
+        return -1; /* 数据同步失败时保留上一个检查点。 */
+    if (0 < r->frames && 0 > archive_checkpoint(r->clip_fd, r->frames, (uint32_t)~r->pcm_crc)) /* 检查点只包含完整帧。 */
+        return -1; /* 在临时文件或目录同步失败时报告错误。 */
+    return 0; /* 这个片段的当前数据已经提交。 */
+}
+
+static int sync_day(const struct recording *r, const char *path)
+{
+    int fd, ret, error; /* 日期目录描述符与同步结果。 */
+
+    fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC); /* 取得新片段所在的日期目录。 */
+    if (0 > fd) /* 无法同步目录就不能确认片段的位置。 */
+        return -1; /* 保留打开失败的原因。 */
+    ret = fsync(fd); /* 让日期目录引用的新片段落盘。 */
+    error = errno; /* 保留同步失败的系统错误。 */
+    if (0 > close(fd) && 0 == ret) /* 检查日期目录的关闭结果。 */
+        return -1; /* 同步成功也要报告实际关闭故障。 */
+    errno = error; /* close 之后仍能报告 fsync 失败原因。 */
+    return 0 > ret ? -1 : fsync(r->root_fd); /* 同步录音根目录引用的日期目录。 */
 }
 
 static int metadata(struct recording *r, const char *status, const char *reason)
@@ -153,7 +142,7 @@ static int metadata(struct recording *r, const char *status, const char *reason)
     fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600); /* 元数据临时文件仅对当前用户开放。 */
     if (0 > fd) /* 文件无法创建时保留错误状态。 */
         return -1; /* 不进行后续 rename。 */
-    if (0 > write_all(fd, text, (size_t)length) || 0 > fsync(fd)) /* 完整写出并要求同步。 */
+    if (0 > archive_write_all(fd, text, (size_t)length) || 0 > fsync(fd)) /* 完整写出并要求同步。 */
         goto out; /* 失败时关闭已经打开的文件。 */
     if (0 > close(fd)) { /* 关闭失败不能视为完成。 */
         fd = -1; /* close 后不再重复关闭同一描述符。 */
@@ -177,7 +166,7 @@ static int seal_clip(struct recording *r, const char *reason, int incomplete)
     if (0 > r->raw_fd) /* 没有开始的片段不产生空文件。 */
         return 0; /* 可以继续等待首包或退出。 */
     r->incomplete |= incomplete; /* 任何不完整证据都必须保留。 */
-    if (0 > wav_header(r) || 0 > fsync(r->raw_fd) || 0 > fsync(r->wav_fd)) /* 先要求数据和头部同步。 */
+    if (0 > sync_checkpoint(r)) /* 完成前保留最后一个已验证检查点。 */
         ret = -1; /* 同步失败时不发布正常 WAV。 */
     if (0 > close(r->raw_fd)) /* 原始数据句柄由此线程负责关闭。 */
         ret = -1; /* 保留短写/关闭异常。 */
@@ -193,6 +182,11 @@ static int seal_clip(struct recording *r, const char *reason, int incomplete)
         ret = -1; /* 保留源文件并报告错误。 */
     if (0 > metadata(r, 0 == ret ? "ready" : "error", reason)) /* 最后发布最终状态。 */
         ret = -1; /* 元数据失败也不是完整完成。 */
+    if (0 > fsync(r->clip_fd)) /* 同步 WAV 和元数据的目录项。 */
+        ret = -1; /* 明确报告归档未能确认落盘。 */
+    if (0 > close(r->clip_fd)) /* 片段文件已经收尾，目录描述符可以释放。 */
+        ret = -1; /* 关闭失败也保留错误。 */
+    r->clip_fd = -1; /* 为下一片段清除前一个目录描述符。 */
     printf("录音片段：%s；帧数=%u；结束=%s；不完整=%d\n", r->clip, r->frames, reason, r->incomplete); /* 便于 SSH 调试。 */
     return ret; /* 磁盘错误由线程传递给接收端。 */
 }
@@ -223,7 +217,11 @@ static int open_clip(struct recording *r, const struct received_packet *packet, 
     }
     if (99999 < index) /* 编号已经耗尽。 */
         return -1; /* 不覆盖旧录音。 */
+    r->clip_fd = open(r->clip, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC); /* 把检查点限制在当前新建目录中。 */
+    if (0 > r->clip_fd || 0 > archive_check_space(r->clip_fd, 0) || 0 > sync_day(r, parent)) /* 检查此分区空间并同步父目录层次。 */
+        goto fail; /* 当前片段没有开始落盘时也统一释放描述符。 */
     r->frames = 0; /* 新片段样本计数从零开始。 */
+    r->pcm_crc = ARCHIVE_CRC_INIT; /* 新片段的 PCM 校验独立累计。 */
     r->first = r->last = sequence; /* 记录当前片段的起始包号。 */
     r->started_ms = packet->real_ms; /* 采用第一包接收日历时间。 */
     r->incomplete = r->next_incomplete; /* 保留上一处边界异常的警示。 */
@@ -245,7 +243,7 @@ static int open_clip(struct recording *r, const struct received_packet *packet, 
     if (0 > length || sizeof(path) <= (size_t)length) /* 最长文件名也要独立检查。 */
         goto fail; /* 不对截断路径进行写入。 */
     r->wav_fd = open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600); /* 读写权限用于 pwrite 修正 WAV 头。 */
-    if (0 > r->wav_fd || 0 > wav_header(r) || 44 != lseek(r->wav_fd, 44, SEEK_SET)) /* 预留 WAV 头，数据从偏移 44 开始。 */
+    if (0 > r->wav_fd || 0 > wav_header(r) || ARCHIVE_WAV_HEADER_SIZE != lseek(r->wav_fd, ARCHIVE_WAV_HEADER_SIZE, SEEK_SET)) /* 预留 WAV 头，从 PCM 数据位置开始写。 */
         goto fail; /* 不将半初始化文件发布。 */
     if (0 > metadata(r, "receiving", "first_packet")) /* 尽早记录已创建片段。 */
         goto fail; /* 元数据失败也需要停止。 */
@@ -256,6 +254,9 @@ fail:
     if (0 <= r->wav_fd) /* WAV 可能也已创建。 */
         close(r->wav_fd); /* 保留 pending 文件，不伪装完成。 */
     r->raw_fd = r->wav_fd = -1; /* 防止后续重复关闭。 */
+    if (0 <= r->clip_fd) /* 可能已经取得片段目录描述符。 */
+        close(r->clip_fd); /* 异常片段仍留在磁盘。 */
+    r->clip_fd = -1; /* 避免后台错误分支重复关闭。 */
     if (NULL != r->decoder) /* 仅释放成功取得的库对象。 */
         opus_decoder_destroy(r->decoder); /* 失败时回收解码资源。 */
     r->decoder = NULL; /* 清除悬空指针。 */
@@ -292,8 +293,8 @@ static int process_packet(struct recording *r, const struct received_packet *pac
                 return 0; /* 不更新前序包号，等待新的前进包。 */
         }
     }
-    if (0 <= r->raw_fd && UINT32_MAX / (AUDIO_SAMPLES * 2U) - 1U <= r->frames) /* 在 RIFF 长度溢出前换片。 */
-        if (0 > seal_clip(r, "riff_limit", 0)) /* 超长文件也不能截断整数长度。 */
+    if (0 <= r->raw_fd && r->segment_frames <= r->frames) /* 包序仍连续，但旧卷已经到达时长上限。 */
+        if (0 > seal_clip(r, "segment_limit", 0)) /* 正常换卷不是丢包或接收中断。 */
             return -1; /* 换片失败时停止。 */
     if (0 > r->raw_fd) { /* 第一包才创建日期与片段目录。 */
         ret = open_clip(r, packet, sequence); /* 保留初始化错误的分类。 */
@@ -304,7 +305,7 @@ static int process_packet(struct recording *r, const struct received_packet *pac
     for (i = 0; i < packet->size; i++) /* 当前协议最大 163 字节，缓冲区容量已覆盖。 */
         length += snprintf(line + length, sizeof(line) - (size_t)length, "%02x", packet->data[i]); /* 原样保留整个通知。 */
     line[length++] = '\n'; /* 每条通知使用单独一行。 */
-    if (0 > write_all(r->raw_fd, line, (size_t)length)) /* 原始包必须先于转换数据写入。 */
+    if (0 > archive_write_all(r->raw_fd, line, (size_t)length)) /* 原始包必须先于转换数据写入。 */
         return -1; /* 磁盘失败时保留未完成文件。 */
     samples = opus_decode(r->decoder, packet->data + 3, (opus_int32)(packet->size - 3), pcm, AUDIO_SAMPLES, 0); /* 只解码收到的包，不启用补帧。 */
     if (AUDIO_SAMPLES != samples) { /* 深层损坏和长度变化都不能发布为正常 WAV。 */
@@ -315,14 +316,16 @@ static int process_packet(struct recording *r, const struct received_packet *pac
         bytes[i * 2] = (uint8_t)(uint16_t)pcm[i]; /* 写入低八位。 */
         bytes[i * 2 + 1] = (uint8_t)((uint16_t)pcm[i] >> 8); /* 写入高八位。 */
     }
-    if (0 > write_all(r->wav_fd, bytes, sizeof(bytes))) /* 全帧写出后才增加帧数。 */
+    if (0 > archive_write_all(r->wav_fd, bytes, sizeof(bytes))) /* 全帧写出后才增加帧数。 */
         return -1; /* 短写错误不能当作完整帧。 */
+    r->pcm_crc = archive_crc32(r->pcm_crc, bytes, sizeof(bytes)); /* 只把完整写出的 PCM 帧纳入检查点。 */
     r->frames++; /* 累计已成功写入的帧数。 */
     r->last = r->previous = sequence; /* 更新当前片段与连接的水位。 */
     r->have_previous = 1; /* 后续通知可以进行包序检查。 */
     r->last_mono = packet->mono_ms; /* 使用接收时间，不使用写盘耗时判断边界。 */
-    if (1000 <= packet->mono_ms - r->checkpoint_ms) { /* 一秒检查点只是同步目标。 */
-        if (0 > wav_header(r) || 0 > fsync(r->raw_fd) || 0 > fsync(r->wav_fd) || 0 > metadata(r, "receiving", "checkpoint")) /* 同步已验证的前缀。 */
+    if (1 == r->frames || 1000 <= packet->mono_ms - r->checkpoint_ms) { /* 首帧和每约一秒尝试提交检查点。 */
+        if (0 > archive_check_space(r->clip_fd, 0) || 0 > sync_checkpoint(r) ||
+            0 > metadata(r, "receiving", "checkpoint")) /* 先检查余量，再同步数据并更新状态。 */
             return -1; /* 失败立即反馈，不能宣称最多只丢一秒。 */
         r->checkpoint_ms = packet->mono_ms; /* 成功后推进检查点。 */
     }
@@ -398,6 +401,9 @@ fail:
             close(r->wav_fd); /* 保留 pending 内容供后续恢复。 */
         r->raw_fd = r->wav_fd = -1; /* 防止外部清理重复关闭。 */
     }
+    if (0 <= r->clip_fd) /* 中途失败时仍可能持有片段目录。 */
+        close(r->clip_fd); /* 归还描述符，保留检查点和数据文件。 */
+    r->clip_fd = -1; /* 后续清理不使用旧目录描述符。 */
     if (NULL != r->decoder) /* 解码器也必须释放。 */
         opus_decoder_destroy(r->decoder); /* 失败时回收库状态。 */
     r->decoder = NULL; /* 清除已释放对象。 */
@@ -407,13 +413,17 @@ fail:
     return NULL; /* 等待主线程 join 回收。 */
 }
 
-int recording_start(struct recording **result, const char *root)
+int recording_start(struct recording **result, const char *root, uint32_t segment_frames)
 {
     struct recording *r = NULL; /* 失败前不向调用者暴露半初始化状态。 */
     pthread_condattr_t attr; /* 为条件变量选择单调时钟。 */
     int ret; /* pthread 返回的错误码。 */
 
     *result = NULL; /* 确保失败时调用者没有无效指针。 */
+    if (0 == segment_frames || ARCHIVE_WAV_MAX_FRAMES < segment_frames) { /* 在进入线程前核对 RIFF 长度可表示。 */
+        fprintf(stderr, "录音片段帧数上限超出 WAV 支持范围。\n"); /* 报告具体配置错误。 */
+        return -1; /* 不创建目录或启动文件线程。 */
+    }
     if (PATH_MAX - 96 <= strlen(root)) { /* 为日期、片段编号和文件名保留空间。 */
         errno = ENAMETOOLONG; /* 解释失败原因。 */
         perror("recording root path error"); /* 系统类型错误在发生处输出。 */
@@ -429,7 +439,18 @@ int recording_start(struct recording **result, const char *root)
         return -1; /* 不建立没有队列的线程。 */
     }
     strcpy(r->root, root); /* 长度已经在前面验证。 */
-    r->raw_fd = r->wav_fd = -1; /* -1 表示尚未打开片段文件。 */
+    r->segment_frames = segment_frames; /* 线程启动后只读取此配置。 */
+    r->lock_fd = r->clip_fd = r->raw_fd = r->wav_fd = -1; /* 用负数表示尚未取得的资源。 */
+    r->root_fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC); /* 固定本次会话访问的根目录。 */
+    if (0 > r->root_fd || 0 > archive_check_space(r->root_fd, 0)) { /* 开始订阅前确认有可用空间。 */
+        perror("检查录音根目录与可用空间"); /* 明确报告打开失败或 ENOSPC。 */
+        goto err_files; /* 此时还没有线程或同步对象。 */
+    }
+    r->lock_fd = archive_lock(r->root_fd, 0); /* 共享锁阻止恢复程序进入正在使用的归档。 */
+    if (0 > r->lock_fd) { /* 恢复占用时不挂起后台初始化。 */
+        perror("取得录音归档锁"); /* 提示等待恢复结束或检查目录权限。 */
+        goto err_files; /* 已经打开的根目录需要释放。 */
+    }
     ret = pthread_mutex_init(&r->mutex, NULL); /* 初始化短临界区互斥锁。 */
     if (ret) /* 检查原生线程接口返回值。 */
         goto err_alloc; /* 只释放已分配状态。 */
@@ -453,6 +474,11 @@ err_mutex:
     pthread_mutex_destroy(&r->mutex); /* 回收已创建互斥锁。 */
 err_alloc:
     fprintf(stderr, "recording pthread init: %s\n", strerror(ret)); /* pthread 错误来自 ret。 */
+err_files:
+    if (0 <= r->lock_fd) /* 只关闭已取得的锁描述符。 */
+        close(r->lock_fd); /* 不再占用归档。 */
+    if (0 <= r->root_fd) /* 根目录可能因打开失败而无效。 */
+        close(r->root_fd); /* 释放实际获得的根目录。 */
     free(r); /* 回收固定容量状态。 */
     return -1; /* 向连接逻辑报告失败。 */
 }
@@ -517,6 +543,8 @@ int recording_stop(struct recording *r, const char *reason, int incomplete)
     failed = r->failed || NULL != thread_result; /* join 后可安全读取故障并合并线程返回结果。 */
     pthread_cond_destroy(&r->cond); /* 回收等待条件。 */
     pthread_mutex_destroy(&r->mutex); /* 回收互斥锁。 */
+    close(r->lock_fd); /* 线程已停止，恢复程序可以取得独占锁。 */
+    close(r->root_fd); /* 最后释放归档根目录描述符。 */
     free(r); /* 回收队列和上下文。 */
     return failed ? -1 : 0; /* 后台失败不能被正常关闭掩盖。 */
 }
