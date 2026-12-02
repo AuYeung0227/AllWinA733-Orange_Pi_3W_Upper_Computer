@@ -24,11 +24,14 @@ CFLAGS ?= -std=c11 -O2
 WARNINGS := -Wall -Wextra -Wpedantic -Wformat=2 -Wshadow
 LDLIBS += $(shell $(PKG_CONFIG) --libs $(PACKAGES)) -pthread
 
-.PHONY: all screen check check-screen clean dependencies
+.PHONY: all screen analysis check check-screen check-analysis clean dependencies
 
 all: $(TARGET)
 
 screen: $(SCREEN_TARGET)
+
+analysis check-analysis:
+	$(MAKE) -f Makefile.analysis $@ BUILD_DIR="$(BUILD_DIR)"
 
 dependencies:
 	@$(PKG_CONFIG) --exists $(PACKAGES) || { echo "请安装 pkg-config libdbus-1-dev libopus-dev"; exit 1; }
@@ -90,5 +93,6 @@ check-screen: $(SCREEN_TARGET) $(TARGET) $(BUILD_DIR)/fake_bluez $(BUILD_DIR)/te
 clean:
 	rm -f -- $(OBJECTS) $(OBJECTS:.o=.d) "$(TARGET)" "$(BUILD_DIR)/test_core" "$(BUILD_DIR)/test_archive" "$(BUILD_DIR)/fake_bluez"
 	rm -f -- $(SCREEN_OBJECTS) $(SCREEN_OBJECTS:.o=.d) "$(SCREEN_TARGET)" "$(BUILD_DIR)/test_screen" "$(BUILD_DIR)/test_screen_touch" "$(BUILD_DIR)/test_screen_receiver" "$(BUILD_DIR)/test_screen_playback"
+	$(MAKE) -f Makefile.analysis clean-analysis BUILD_DIR="$(BUILD_DIR)"
 
 -include $(OBJECTS:.o=.d) $(SCREEN_OBJECTS:.o=.d)

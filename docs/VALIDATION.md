@@ -1,5 +1,12 @@
 # 验证记录
 
+## M4 累计版本（2026-12-02）
+
+- Orange Pi Zero 3W 原生 ARM64 GCC 构建通过。对同一份累计源码运行 `make -j2 check check-screen check-analysis`，分别使用 `-Werror` 普通构建和 ASan/UBSan 构建，两轮均通过。核对了板上实际构建使用的 50 份源码、测试和构建文件。
+- 累计测试包含 37 项接收 CLI、WAV 和换卷、模拟中断恢复与空间保护、隔离 BlueZ 及 OMI 授权、FrameBuffer 与触摸输入模拟、PTY 接收控制、ALSA `null` 回放，以及合成音频和模拟模型的分析流程。
+- 累计构建的 `smartglass_analyze` 另外链接官方 Sherpa ONNX 1.12.23 AArch64 运行库，以默认一线程分析 5,592 ms 的公开普通话短句，输出 1 段。模型分段、加载及推理耗时 9,081 ms，RTF 为 1.623，进程峰值 RSS 为 619,192 KiB。
+- 静音、公开四人录音的自动估算和指定四人对照见 [离线分析说明](ANALYSIS.md)。识别质量、录音与分析并行，以及实际外设留到 [统一验收](ACCEPTANCE.md)。
+
 ## M3 显示与交互（2026-12-02）
 
 - 香橙派上 `make check check-screen` 的 ARM64 `-Werror` 构建通过，含存储修订的 37 项 CLI。ASan/UBSan 复跑也通过。

@@ -29,6 +29,8 @@ captures/
 *.vad.csv
 transcript*.json
 speakers*.json
+analysis*.json
+*.part.*
 *.npy
 *.npz
 

@@ -9,6 +9,7 @@
 | M2 | `versions/v0.2.0-m2` | 连续换卷、模拟中断恢复、低空间、活跃录音保护和可选启动配置 |
 | M2 存储修订 | `versions/v0.2.1-m2` | 可设置剩余空间阈值，默认保留 256 MiB |
 | M3 | `versions/v0.3.0-m3` | 中文界面、触摸输入模拟、接收控制和 ALSA 播放 |
+| M4 | `versions/v0.4.0-m4` | 独立离线分析、带时间轴的 JSON、Linux 模型运行和完整软件联合测试 |
 
 M1 在 Orange Pi Zero 3W 上运行 `make check`，并使用 AddressSanitizer 和 UndefinedBehaviorSanitizer 再跑一次。测试使用隔离的 BlueZ 服务和合成音频。真实配对、实际 MTU、短录和长录留到统一验收。
 
@@ -24,4 +25,4 @@ make check
 ./build/smartglass_upper --version
 ```
 
-首次克隆后可按同样步骤切换其他版本。版本保存在分支上，历史录音仍保留在运行时指定的目录。
+首次克隆后可按同样步骤切换其他版本。版本保存在分支上，历史录音仍保留在运行时指定的目录。所有软件入口和实体设备按 [统一验收](ACCEPTANCE.md) 检查。

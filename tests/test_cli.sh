@@ -37,7 +37,7 @@ help_prefix=$(printf '\347\224\250\346\263\225\357\274\232')
 LC_ALL=C grep -Fq -- "$help_prefix" "$output"
 check_status 0 "default help" "$@"
 check_status 0 "version" "$@" --version
-grep -q '0.3.0-m3' "$output"
+grep -q '0.4.0-m4' "$output"
 
 # 错误参数必须失败，不能静默执行或报告成功。
 check_status 2 "unknown option" "$@" --not-an-option
