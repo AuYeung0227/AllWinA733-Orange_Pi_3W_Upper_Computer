@@ -3,12 +3,14 @@
 #include <poll.h> /* 同时等候触摸与终端输入。 */
 #include <stdio.h> /* 为预览文件写入行数据，并格式化时长。 */
 #include <stdlib.h> /* 分配以及释放固定大小的界面缓冲。 */
+#include <sys/file.h> /* 防止两个面板同时覆盖同一块显存。 */
 #include <string.h> /* 支持读取文本字节长度。 */
 #include <unistd.h> /* 读取终端字符。 */
 #include <wchar.h> /* 将 UTF-8 文本转成 FreeType 需要的字符编号。 */
 #include <ft2build.h> /* FreeType 的公共入口。 */
 #include FT_FREETYPE_H /* 声明字形及字库操作。 */
 #include "screen_archive.h" /* 只读枚举已完成的 WAV。 */
+#include "screen_fb.h" /* 复用驱动参数校验与显存映射。 */
 #include "screen_panel.h" /* 声明界面入口。 */
 #include "screen_playback.h" /* 播放归档 WAV 不占用界面循环。 */
 #include "screen_receiver.h" /* 实时接收继续使用原 C 后台。 */
@@ -344,7 +346,7 @@ void screen_panel_paint(struct screen_panel *panel, uint32_t *pixels, uint32_t p
         sy = (unsigned int)((uint64_t)y * PANEL_HEIGHT / height); /* 使用最近邻坐标取样。 */
         for (x = 0; x < width; x++) { /* 只复制可见像素。 */
             sx = (unsigned int)((uint64_t)x * PANEL_WIDTH / width); /* 将物理横坐标映射到逻辑画布。 */
-            row[x] = panel->pixels[sy * PANEL_WIDTH + sx]; /* 复制一个 XRGB 像素。 */
+            row[x] = 0xff000000U | panel->pixels[sy * PANEL_WIDTH + sx]; /* ARGB 显存使用不透明像素，XRGB 忽略最高字节。 */
         }
     }
 }
@@ -492,4 +494,44 @@ int screen_panel_loop(struct screen_panel *panel, uint32_t *pixels, uint32_t pit
             screen_panel_paint(panel, pixels, pitch, width, height); /* 重新使用同一张画布复制到显示缓冲。 */
     }
     return 0; /* 用户正常退出或收到结束信号。 */
+}
+
+int screen_panel_fb(struct screen_panel *panel, const char *path, const volatile sig_atomic_t *stop)
+{
+    struct screen_fb fb; /* 保存内核报告的格式和可见页。 */
+    unsigned char *visible, *saved; /* 指向可见区左上角及原画面的备份。 */
+    size_t row_bytes, y; /* 每行只处理可见宽度，保留填充和其他虚拟页。 */
+    int ret = -1; /* 初始化失败时向调用者报告。 */
+
+    if (0 > screen_fb_open(&fb, path, 1)) /* 设备模块先核对几何边界再映射。 */
+        return -1; /* 打开失败时设备模块已经清理。 */
+    if (0 > flock(fb.fd, LOCK_EX | LOCK_NB)) { /* 只在没有其他协作面板时取得输出权。 */
+        perror("flock framebuffer"); /* 提示设备正在使用或驱动错误。 */
+        goto out; /* 保留已有画面。 */
+    }
+    if (32 != fb.var.bits_per_pixel || 0 != fb.fix.line_length % 4 ||
+        16 != fb.var.red.offset || 8 != fb.var.green.offset || 0 != fb.var.blue.offset ||
+        8 != fb.var.red.length || 8 != fb.var.green.length || 8 != fb.var.blue.length ||
+        (0 != fb.var.transp.length && (24 != fb.var.transp.offset || 8 != fb.var.transp.length))) { /* 面板按整字输出 XRGB8888 或 ARGB8888。 */
+        fprintf(stderr, "显存面板需要 32 位 XRGB8888 或 ARGB8888。\n"); /* 提供格式不匹配的诊断。 */
+        goto out; /* 不向未知布局写入像素。 */
+    }
+    row_bytes = (size_t)fb.var.xres * 4; /* 计算一行实际需要备份的字节数。 */
+    visible = fb.base + (size_t)fb.var.yoffset * fb.fix.line_length + (size_t)fb.var.xoffset * 4; /* 定位当前显示页。 */
+    saved = malloc(row_bytes * fb.var.yres); /* 总大小已经过设备模块显存边界校验。 */
+    if (NULL == saved) { /* 无法备份时保留当前画面。 */
+        perror("malloc framebuffer backup"); /* 报告内存不足。 */
+        goto out; /* 此时没有改写显存。 */
+    }
+    for (y = 0; y < fb.var.yres; y++) /* 分行跳过显存行尾填充。 */
+        memcpy(saved + y * row_bytes, visible + y * fb.fix.line_length, row_bytes); /* 保存退出时要恢复的像素。 */
+    screen_panel_paint(panel, (uint32_t *)visible, fb.fix.line_length, fb.var.xres, fb.var.yres); /* 首次进入先显示完整界面。 */
+    ret = screen_panel_loop(panel, (uint32_t *)visible, fb.fix.line_length, fb.var.xres, fb.var.yres, stop); /* 和 DRM 面板共享交互逻辑。 */
+    for (y = 0; y < fb.var.yres; y++) /* 正常退出或信号退出均逐行还原。 */
+        memcpy(visible + y * fb.fix.line_length, saved + y * row_bytes, row_bytes); /* 只恢复本次绘制的可见区域。 */
+    free(saved); /* 释放原屏幕画面的备份。 */
+out:
+    if (0 > screen_fb_close(&fb)) /* 撤销映射并随描述符关闭释放锁。 */
+        ret = -1; /* 清理异常同样返回给启动程序。 */
+    return ret; /* 返回界面或设备操作的最终结果。 */
 }

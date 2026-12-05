@@ -2,7 +2,7 @@
 
 面向 **Orange Pi Zero 3W / Allwinner A733** 的智能眼镜 **Linux 用户态 C 上位机**。
 
-> 统一验收版本为 **0.4.0-m4**。包含 BLE 接收和 WAV 归档、录音恢复、中文面板与播放，以及可选离线转写和匿名说话人分析。真实眼镜、显示、触摸、声音和开机运行待统一验收。
+> **M4 实屏联调版**位于 `codex/milestone-builds`。Orange Pi Zero 3W 已通过真实眼镜 BLE 收音、WAV 恢复、HDMI 中文面板和 USB 触摸点播。板端离线转写与匿名说话人标注已用公开普通话样本验证。实测数据及待验项目见[验证记录](docs/VALIDATION.md)。
 
 ## 部署与开始
 

@@ -73,7 +73,7 @@ int screen_fb_open(struct screen_fb *screen, const char *path, int draw)
         goto out; /* 保持屏幕内容原样并释放设备。 */
     }
     if (draw) { /* 只有请求输出测试图时才映射显存。 */
-        screen->base = mmap(NULL, screen->fix.smem_len, PROT_WRITE, MAP_SHARED, screen->fd, 0); /* 映射长度以驱动返回为准。 */
+        screen->base = mmap(NULL, screen->fix.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, screen->fd, 0); /* 面板需要先读取原画面，退出时再写回。 */
         if (MAP_FAILED == screen->base) { /* 检查显存映射是否成功。 */
             perror("mmap framebuffer"); /* 保留内核拒绝映射的原因。 */
             goto out; /* 设备仍需要关闭。 */

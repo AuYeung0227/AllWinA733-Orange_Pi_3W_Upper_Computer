@@ -4,7 +4,7 @@ M4 版本包含 M0 到 M3 的功能。先在项目目录切换到同一个版本
 
 ```bash
 git fetch origin
-git switch --detach origin/versions/v0.4.0-m4
+git switch --detach origin/codex/milestone-builds
 make -j2
 make -j2 check check-screen check-analysis
 ./build/smartglass_upper --version
@@ -45,6 +45,8 @@ make -j2 check check-screen check-analysis
 ```
 
 确认屏上模式为 1024×600，然后验证列表、连接、开始、停止、回放和退出。识别触摸节点后，在面板命令中增加 `--touch=/dev/input/eventN`，把 `eventN` 替换成系统报告的实际节点。没有触摸时可按部署指南用终端控制。
+
+本次实测的 Armbian 控制台已经启用 HDMI。遇到 DRM 提示输出正在使用时，在此镜像上按[实屏启动步骤](../DEPLOYMENT.md#6-检查显示接口)使用 `--panel --fb=/dev/fb0`。轻点一条录音，分别核对触摸事件、播放设备状态和现场听感。
 
 ## 4. 离线转写和说话人区分
 

@@ -20,7 +20,7 @@ static void screen_usage(FILE *out)
     fprintf(out, "  --check    查询显示参数，不写入屏幕\n"); /* 无实体接屏时也可检查节点。 */
     fprintf(out, "  --pattern  绘制色条、边框及中心十字\n"); /* 两类显示节点都使用同一种测试图。 */
     fprintf(out, "  --drm=/dev/dri/card0         选择 DRM 查询或临时 HDMI 测试图\n"); /* 协助在没有 FrameBuffer 的镜像测试显示。 */
-    fprintf(out, "  --fb=/dev/fb0                选择 FrameBuffer 设备\n"); /* 保留教材风格的 FrameBuffer 查询和测试图。 */
+    fprintf(out, "  --fb=/dev/fb0                用现有显存查询、显示色条或启动中文面板\n"); /* 控制台已配置 HDMI 时无需重新设置显示模式。 */
     fprintf(out, "  --panel                      从 HDMI 打开本地录音列表\n"); /* 复用 DRM/KMS 资源和显示生命周期。 */
     fprintf(out, "  --preview=路径                生成 1024×600 的 PPM 预览图\n"); /* 不接屏也能查看同一画面。 */
     fprintf(out, "  --record-dir=目录 --font=路径  指定录音根目录和中文字体\n"); /* 可传给预览和实际列表。 */
@@ -86,7 +86,7 @@ int main(int argc, char **argv)
         ((NULL != font || NULL != root) && PANEL != mode && PREVIEW != mode) ||
         ((NULL != options.eye || NULL != options.receiver || NULL != options.device || options.pair || options.capture) && PANEL != mode) ||
         ((options.pair || options.capture || NULL != options.receiver) && NULL == options.eye) ||
-        (NULL != touch && PANEL != mode) || (PANEL == mode && NULL != path) ||
+        (NULL != touch && PANEL != mode) ||
         (PREVIEW == mode && (NULL != path || NULL != drm_path))) { /* 确认设备和界面参数与动作匹配。 */
         screen_usage(stderr); /* 错误组合不会访问显示或文件。 */
         return EXIT_FAILURE; /* 无选项时以错误码退出。 */
@@ -108,10 +108,10 @@ int main(int argc, char **argv)
         if (NULL == options.device) /* 默认遵守当前系统的声音配置。 */
             options.device = "default"; /* 可用 --alsa-device 选择实体输出。 */
         screen_panel_set_options(panel, &options); /* 连接或播放要等用户实际操作。 */
-        if (NULL == drm_path) /* 录音列表默认使用当前项目验证过的主显示节点。 */
+        if (NULL == drm_path && NULL == path) /* 未选择现有显存时仍使用默认 DRM 主节点。 */
             drm_path = "/dev/dri/card0"; /* 用户可用 --drm 选择其他节点。 */
     }
-    if (NULL != drm_path) { /* 指定 DRM 时只访问 DRM 主节点。 */
+    if (NULL != drm_path || PANEL == mode) { /* 两种交互面板都需要在信号到达时恢复屏幕。 */
         if (CHECK == mode) /* 查询模式不会修改屏幕。 */
             return 0 == screen_drm_check(drm_path) ? EXIT_SUCCESS : EXIT_FAILURE; /* 回传 KMS 诊断结果。 */
         action.sa_handler = screen_stop_handler; /* 让 Ctrl+C 和 TERM 都走正常释放。 */
@@ -120,7 +120,10 @@ int main(int argc, char **argv)
             screen_panel_close(panel); /* 此时可能已有字体和画布。 */
             return EXIT_FAILURE; /* 退出时尚未打开设备。 */
         }
-        ret = screen_drm_run(drm_path, &stop_requested, panel); /* 界面退出后先由 DRM 恢复显示状态。 */
+        if (NULL != drm_path) /* 使用独立 DRM 缓冲时由 KMS 接管显示。 */
+            ret = screen_drm_run(drm_path, &stop_requested, panel); /* 界面退出后由 DRM 恢复显示状态。 */
+        else /* 显式选用已有的系统帧缓冲，不改分辨率和输出路由。 */
+            ret = screen_panel_fb(panel, path, &stop_requested); /* 退出时恢复原有的可见画面。 */
         screen_panel_close(panel); /* 显示资源释放后再关闭字体和输入。 */
         return 0 == ret ? EXIT_SUCCESS : EXIT_FAILURE; /* 传递运行和清理结果。 */
     }

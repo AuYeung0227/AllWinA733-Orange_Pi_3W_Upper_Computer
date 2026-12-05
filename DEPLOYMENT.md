@@ -132,6 +132,28 @@ DRM 检测到已接的 HDMI 后，可在空闲输出上运行 `./build/smartglas
 
 有 `/dev/fb0` 的系统也可以执行 `./build/smartglass_screen --check --fb=/dev/fb0`。需要显示测试图时改用 `--pattern`，程序会覆盖 FrameBuffer 当前可见区域。
 
+**Zero 3W 实屏启动。** 使用本次实测的分支和系统软件包时，在项目目录运行下面的命令。Armbian 控制台已经点亮 HDMI 时，可直接使用已有的 32 位 XRGB8888 或 ARGB8888 显存。先关闭正在绘图的其他程序。
+
+```bash
+git fetch origin
+git switch codex/milestone-builds
+git pull --ff-only
+make -j2 all screen
+ls -l /dev/input/by-id/
+```
+
+从上面的列表找出触摸节点。实测 OpenWare Multi-Touch-V5000 使用以 `-event-if00` 结尾的链接。把实际路径和本机扫描出的眼镜地址分别填入下面两处引号中。这个命令允许采集，按「开始录音」才会开始。
+
+```bash
+TOUCH='填入触摸设备的完整路径'
+GLASS_ADDRESS='填入眼镜的蓝牙地址'
+./build/smartglass_screen --panel --fb=/dev/fb0 --touch="$TOUCH" \
+  --eye="$GLASS_ADDRESS" --pair --capture=on --record-dir=Recordings \
+  --alsa-device=plughw:0,0
+```
+
+本板的 `plughw:0,0` 通向 HDMI。现场试听需要能发声的 HDMI 设备，或用 `aplay -l` 查出已接声卡再指定输出。正常退出面板会恢复进入前的可见画面。
+
 ### 录音列表和离屏预览
 
 `Recordings` 是接收程序的默认录音目录。列表按文件名显示最近 64 条录音，每页五条。正常的 `audio.wav` 优先显示。只有 `audio.recovered.wav` 时，标记「恢复片段」，表示已验证的音频前缀。还在接收的文件、格式错误的 WAV 和链接会跳过。

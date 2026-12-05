@@ -5,6 +5,7 @@
 #include <stdint.h> /* 绘制目标使用 32 位 XRGB 像素。 */
 
 struct screen_panel; /* 字体、画布和列表由本模块管理。 */
+int screen_panel_fb(struct screen_panel *panel, const char *path, const volatile sig_atomic_t *stop); /* 在已有的 32 位显存上运行面板。 */
 
 struct screen_panel_options {
     const char *eye, *receiver, *device; /* 固定的目标眼镜、接收程序路径与 ALSA 设备名。 */
