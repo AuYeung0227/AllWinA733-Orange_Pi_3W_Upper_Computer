@@ -101,7 +101,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("bin-dir", "enroll-wav", "dialogue-wav", "cpu-prefix", "cpu-ctc", "output"):
         parser.add_argument("--" + key, type=Path, required=True)
-    parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--rounds", type=int, default=1)
     parser.add_argument("--cool-before-c", type=float, help="各轮开始前等待 CPU/NPU 最高温降到指定摄氏度，不计入推理耗时")
     args = parser.parse_args()
     if args.rounds < 1:
@@ -175,7 +175,8 @@ def main():
                 result = prefix.with_suffix(".json")
                 env = base | route | {"SMARTGLASS_RECORD_DIR": str(gallery)}
                 info = run([analyze, args.dialogue_wav, result, "--asr-dir", asr, "--speaker-dir", speaker,
-                            "--threads", "1", "--language", "zh"], env, prefix.with_suffix(".log"), args.cool_before_c)
+                            "--threads", "1", "--language", "zh", "--windowed", "yes"],
+                           env, prefix.with_suffix(".log"), args.cool_before_c)
                 data = json.loads(result.read_text())
                 segments = data["segments"]
                 fields = ("start_ms", "end_ms", "speaker", "overlap", "person_id", "display_name", "text")
