@@ -65,6 +65,36 @@ make_wav > "$day/20261202_120000_00001/audio.recovered.wav"
 make_wav > "$day/20261202_121000_00006/audio.recovered.wav"
 "$program" "--preview=$work/recovered.ppm" "--record-dir=$root" "--font=$font" > "$work/output"
 grep -q '7 条' "$work/output"
-"$playback_test" "$root"
+# 用两个连续的 20 ms 块测试重采样，首块为 -258，第二块为 +257。
+fixture="$day/20261202_121000_00005/audio.wav"
+{
+    printf 'RIFF\044\005\000\000WAVEfmt \020\000\000\000\001\000\001\000\200\076\000\000\000\175\000\000\002\000\020\000data\000\005\000\000'
+    dd if=/dev/zero bs=640 count=1 2>/dev/null | tr '\000' '\376'
+    dd if=/dev/zero bs=640 count=1 2>/dev/null | tr '\000' '\001'
+} > "$fixture"
+cat > "$work/alsa.conf" <<EOF
+</usr/share/alsa/alsa.conf>
+pcm.test_stereo {
+    type file
+    slave.pcm "null"
+    file "$work/stereo-%r-%c.raw"
+    format raw
+}
+pcm.test_mono {
+    type file
+    slave.pcm { type multi slaves.a { pcm "null" channels 1 } bindings.0 { slave a channel 0 } }
+    file "$work/mono-%r-%c.raw"
+    format raw
+}
+EOF
+ALSA_CONFIG_PATH="$work/alsa.conf" "$playback_test" "$root"
+# 960 帧原电平后是 -87、85 两个过渡值，随后 958 帧到达并保持新电平。
+{
+    dd if=/dev/zero bs=3840 count=1 2>/dev/null | tr '\000' '\376'
+    printf '\251\377\251\377\125\000\125\000'
+    dd if=/dev/zero bs=3832 count=1 2>/dev/null | tr '\000' '\001'
+} > "$work/expected.raw"
+cmp "$work/expected.raw" "$work/stereo-48000-2.raw"
+dd if="$fixture" bs=1 skip=44 2>/dev/null | cmp - "$work/mono-16000-1.raw"
 
 printf 'PASS: panel preview, complete WAV selection, empty state and no overwrite\n'

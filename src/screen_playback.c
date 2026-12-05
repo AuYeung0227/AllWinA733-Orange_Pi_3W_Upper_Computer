@@ -1,6 +1,7 @@
 #define _DEFAULT_SOURCE /* closefrom 用于释放播放进程不持有的显示与终端。 */
 
 #include <alsa/asoundlib.h> /* 使用 ALSA PCM 播放本地音频。 */
+#include <endian.h> /* WAV 中的 PCM16 数据始终按小端次序保存。 */
 #include <errno.h> /* 区分文件读错误、信号中断与立即返回。 */
 #include <signal.h> /* 独立终止本地播放。 */
 #include <stdio.h> /* 根据 ALSA 返回码输出故障。 */
@@ -11,13 +12,34 @@
 #include "screen_archive.h" /* 复用已完成 WAV 的格式检查。 */
 #include "screen_playback.h" /* 面板异步播放接口。 */
 
+static void playback_stereo_48k(const uint16_t *input, size_t count, int *previous, int16_t *output)
+{
+    size_t i; /* 输入中的一个采样点就是一帧 16 kHz 单声道。 */
+    int sample, phase; /* 用较宽的整数计算相邻采样点之差。 */
+    int16_t value; /* 保存即将同时送到左右声道的一个采样值。 */
+
+    for (i = 0; i < count; i++) { /* 逐个展开输入采样点，跨块沿用上一点。 */
+        sample = (int16_t)le16toh(input[i]); /* 恢复 WAV 内有正负号的 16 位声音幅值。 */
+        for (phase = 1; phase <= 3; phase++) { /* 48 kHz 的同一段时间正好容纳三帧。 */
+            value = (int16_t)(*previous + (sample - *previous) * phase / 3); /* 线性插值，最后一帧恰好等于当前点。 */
+            *output++ = value; /* 左声道播放这一个采样值。 */
+            *output++ = value; /* 右声道同步播放同一值。 */
+        }
+        *previous = sample; /* 下一帧从当前值开始衔接。 */
+    }
+}
+
 static int playback_wav(int fd, uint32_t remaining, const char *device)
 {
     snd_pcm_t *pcm = NULL; /* 播放进程独占声卡句柄。 */
-    uint8_t buf[4096]; /* 少量逐块搬运，不把整个录音加载到内存。 */
-    size_t wanted, needed, done; /* 用字节统计预计读取、当前待读取和已播放的部分。 */
-    snd_pcm_sframes_t frames; /* ALSA 的写入返回值以单声道采样帧计。 */
+    uint16_t input[320]; /* 一次读取 20 毫秒的 16 kHz 单声道归档。 */
+    int16_t stereo[320 * 3 * 2]; /* 同一块转换后为 960 帧，每帧含左右两个采样。 */
+    const uint8_t *data; /* 指向本轮真正送给 ALSA 的字节。 */
+    const uint32_t bytes = remaining; /* 第一块用第一个样本初始化插值起点。 */
+    size_t wanted, needed, count_frames, frame_bytes, done; /* 文件按字节读取，声卡按输出帧写入。 */
+    snd_pcm_sframes_t frames; /* 写成功时返回本次接收的输出帧数。 */
     ssize_t count; /* 文件实际读取结果。 */
+    int previous = 0, use_stereo; /* 记住上一采样以及最终选用的播放格式。 */
     int ret, result = -1; /* ALSA 状态与面向进程退出的结果。 */
 
     if (44 != lseek(fd, 44, SEEK_SET)) { /* 归档模块已验证这一种标准 PCM WAV 头。 */
@@ -29,21 +51,24 @@ static int playback_wav(int fd, uint32_t remaining, const char *device)
         fprintf(stderr, "打开音频设备失败 %s: %s\n", device, snd_strerror(ret)); /* 输出真实 ALSA 错误。 */
         return -1; /* 此时没有需要关闭的 PCM。 */
     }
-    ret = snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 1, 16000, 1, 100000); /* 16kHz 单声道、小端 16bit，默认延迟约 100ms。 */
-    if (0 > ret) { /* 设备或配置不接受当前音频参数。 */
+    ret = snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16, SND_PCM_ACCESS_RW_INTERLEAVED, 2, 48000, 1, 100000); /* 优先使用在目标 HDMI 屏实测过的 48 kHz 双声道。 */
+    use_stereo = (0 == ret); /* 只有配置成功才写扩展后的双声道缓冲。 */
+    if (!use_stereo) /* 有些原始 PCM 设备只支持档案本身的采样格式。 */
+        ret = snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 1, 16000, 1, 100000); /* 兼容仍需 16 kHz 单声道的输出设备。 */
+    if (0 > ret) { /* 两种格式都无法使用时向界面报告播放失败。 */
         fprintf(stderr, "配置 PCM 失败: %s\n", snd_strerror(ret)); /* 保留格式和设备错误。 */
         goto out; /* 关闭已经打开的声音设备。 */
     }
     while (0 < remaining) { /* WAV 头确定了需要读取的数据上界。 */
-        wanted = remaining > sizeof(buf) ? sizeof(buf) : remaining; /* 每次只读不超过一个小缓冲。 */
+        wanted = remaining > sizeof(input) ? sizeof(input) : remaining; /* 末块也以 WAV 声明的剩余字节为上界。 */
         needed = wanted; /* 本轮所有请求的数据都还未读取。 */
         while (0 < needed) { /* 补齐普通文件可能发生的短读。 */
-            if (needed > wanted || needed > sizeof(buf)) { /* 在读入之前明确限定偏移和长度。 */
+            if (needed > wanted || needed > sizeof(input)) { /* 确保本次短读的剩余长度仍在输入缓冲中。 */
                 errno = EIO; /* 不允许使用超出块大小的读请求。 */
                 perror("WAV PCM read length"); /* 输出缓冲范围异常。 */
                 goto out; /* 退出并关闭音频设备。 */
             }
-            count = read(fd, buf + (wanted - needed), needed); /* 从本块已读取的字节之后继续。 */
+            count = read(fd, (uint8_t *)input + (wanted - needed), needed); /* 文件偏移按字节计算，短读后继续补齐。 */
             if (0 > count && EINTR == errno) /* 信号可打断普通文件 I/O。 */
                 continue; /* 保持现有数据，继续读剩余字节。 */
             if (0 >= count || (size_t)count > needed) { /* 提前结束或异常长度都不能用来播放。 */
@@ -54,11 +79,22 @@ static int playback_wav(int fd, uint32_t remaining, const char *device)
             }
             needed -= (size_t)count; /* 确认不下溢后扣掉实际读入的字节。 */
         }
-        done = 0; /* 当前缓冲还没有写入 PCM。 */
-        while (done < wanted) { /* 短写只重送尚未播放的部分。 */
-            frames = snd_pcm_writei(pcm, buf + done, (wanted - done) / 2); /* 固定 PCM16 单声道的每帧是两个字节。 */
+        count_frames = wanted / sizeof(input[0]); /* 计算本轮从 WAV 读到的单声道帧数。 */
+        data = (const uint8_t *)input; /* 单声道设备直接接收文件中的小端字节。 */
+        frame_bytes = sizeof(input[0]); /* 原始单声道帧只含一个 16 位采样。 */
+        if (use_stereo) { /* 只在选择了双声道输出时转换。 */
+            if (remaining == bytes) /* 第一块还没有可用的前一个采样值。 */
+                previous = (int16_t)le16toh(input[0]); /* 播放从真实首样本平稳开始。 */
+            playback_stereo_48k(input, count_frames, &previous, stereo); /* 把当前块展开，保留插值状态到下一块。 */
+            data = (const uint8_t *)stereo; /* 使用本机字节序的 S16 缓冲。 */
+            count_frames *= 3; /* 输出帧数增为三倍，播放时长与录音相同。 */
+            frame_bytes = 2 * sizeof(stereo[0]); /* 一帧双声道包含两个 16 位采样。 */
+        }
+        done = 0; /* 从第一帧开始向声卡提交。 */
+        while (done < count_frames) { /* 短写只重送尚未提交的输出帧。 */
+            frames = snd_pcm_writei(pcm, data + done * frame_bytes, count_frames - done); /* 按真实帧宽换算缓冲内的字节地址。 */
             if (0 < frames) { /* 音频设备接受了一部分数据。 */
-                done += (size_t)frames * 2; /* 将 ALSA 帧数换回文件字节。 */
+                done += (size_t)frames; /* 以输出帧为单位推进，单声道和双声道共用。 */
                 continue; /* 继续写其余数据。 */
             }
             if (0 == frames || -EAGAIN == frames) /* 防止临时无可用空间时忙等。 */

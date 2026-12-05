@@ -39,6 +39,10 @@ int main(int argc, char **argv)
     assert(0 == screen_playback_start(&playback, argv[1], &items[0], "null")); /* ALSA 的 null 插件不需要扬声器。 */
     assert(0 > screen_playback_start(&playback, argv[1], &items[0], "null")); /* 未回收前不会开启第二个任务。 */
     wait_playback(&playback, SCREEN_PLAYBACK_IDLE); /* 播放完整时回到空闲态。 */
+    assert(0 == screen_playback_start(&playback, argv[1], &items[1], "test_stereo")); /* 把两块不同电平的 WAV 实际写入测试用 PCM 文件。 */
+    wait_playback(&playback, SCREEN_PLAYBACK_IDLE); /* shell 将核对左右声道、时长及跨块插值。 */
+    assert(0 == screen_playback_start(&playback, argv[1], &items[1], "test_mono")); /* 模拟只接收一声道的原始设备，验证回退。 */
+    wait_playback(&playback, SCREEN_PLAYBACK_IDLE); /* shell 将比较单声道输出与原 WAV 的全部采样。 */
     assert(0 == screen_playback_start(&playback, argv[1], &items[0], "smartglass_nonexistent_device")); /* 错误设备也异步打开。 */
     wait_playback(&playback, SCREEN_PLAYBACK_ERROR); /* ALSA 失败应改变界面状态。 */
     assert(0 == screen_playback_start(&playback, argv[1], &items[0], "null")); /* 重新启动测试播放器。 */
