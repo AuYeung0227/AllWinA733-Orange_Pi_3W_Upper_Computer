@@ -58,6 +58,13 @@ def run(cmd, env, log, cool_before):
         pair[0] += float(a)
         pair[1] += float(b)
     info.update(phase_ms=phases, vip=list(layers.values()), buffer_ms=buffers)
+    utterances = re.findall(r"profile cpu_ctc calls=(\d+) frames=(\d+) run_ms=([.\d]+)", text)
+    if utterances:
+        info["cpu_ctc"] = {
+            "calls": sum(int(n) for n, _, _ in utterances),
+            "frames": sum(int(n) for _, n, _ in utterances),
+            "run_ms": sum(float(ms) for _, _, ms in utterances),
+        }
     return info
 
 
@@ -82,6 +89,12 @@ def verify_layers(info, route):
         raise ValueError(f"期望硬件层 {sorted(expected)}，实际回执 {runs}；请核对模型和计时库")
     if {"512x512", "512x25055"} <= expected and runs["512x512"] != runs["512x25055"]:
         raise ValueError("同一批转写帧的编码和词表调用数不一致")
+    if "SMARTGLASS_ASR_CPU_CTC" in route:
+        cpu_ctc = info.get("cpu_ctc", {})
+        if cpu_ctc.get("calls", 0) <= 0 or cpu_ctc.get("frames", 0) < cpu_ctc["calls"]:
+            raise ValueError("缺少按整句提交 CPU 词表的计数")
+        if "512x512" in runs and runs["512x512"] != cpu_ctc["frames"]:
+            raise ValueError("NPU 编码步数与整句 CPU 词表处理的步数不一致")
 
 
 def main():

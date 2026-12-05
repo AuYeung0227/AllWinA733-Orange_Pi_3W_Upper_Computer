@@ -6,12 +6,16 @@
 #include <math.h> /* 校验得分与归一化参数。 */
 #include <stdlib.h> /* 词表、张量和特征缓冲。 */
 #include <string.h> /* 解析透明的元数据和 UTF-8 词表。 */
+#include <time.h> /* 用单调时钟测量整句词表调用。 */
 #define CTC_VOCAB 25055 /* 与已验证 SenseVoice-Small 词表一致。 */
 struct asr_hybrid {
     const OrtApi *api; /* ORT 的公共 C 接口。 */
     OrtEnv *env; /* CPU 编码器运行环境。 */
     OrtSession *session; /* 已移除 CTC 投影的 INT8 图。 */
     OrtSession *cpu_ctc; /* 可选的整句 INT8 词表层，输出每个时间步的词号。 */
+    int profile_cpu_ctc; /* 诊断打开时，记录 CPU 词表调用的实际执行时间。 */
+    size_t cpu_calls, cpu_frames; /* 分别累计提交的整句数，以及这些句子的编码步数。 */
+    double cpu_ms; /* 累计 CPU 词表会话执行时间，单位为毫秒。 */
     OrtMemoryInfo *memory; /* 输入张量位于主存。 */
     struct voice_npu *npu; /* FP16 CTC 层运行在真实设备。 */
     struct voice_npu *encoder; /* 可选的最后一个编码块，两层训练矩阵及 ReLU 在 A733 上执行。 */
@@ -69,6 +73,9 @@ done:
 void asr_hybrid_close(struct asr_hybrid *s)
 {
     if (!s) return; /* 支持初始化失败。 */
+    if (s->cpu_calls) /* 每个模型会话只打印一次汇总，避免逐句日志扰动计时。 */
+        fprintf(stderr, "profile cpu_ctc calls=%zu frames=%zu run_ms=%.3f\n",
+                s->cpu_calls, s->cpu_frames, s->cpu_ms); /* 日志只含计数和时长。 */
     voice_npu_close(s->npu); /* 释放硬件图。 */
     voice_npu_close(s->encoder); /* 回收编码器自己的硬件图。 */
     asr_features_close(s->features); /* 释放 FFT 计划。 */
@@ -88,7 +95,9 @@ struct asr_hybrid *asr_hybrid_open(const char *prefix,const char *head,const cha
     float lang=0,itn=0; /* 先读取元数据再转换成离散下标。 */
     char langkey[32]; /* 获取所选语言的对应模型标签。 */
     const char *cpu_head = getenv("SMARTGLASS_ASR_CPU_CTC"); /* 与逐帧 NPU 词表二选一。 */
+    const char *profile = getenv("SMARTGLASS_PROFILE"); /* 和其他分阶段计时共用同一开关。 */
     if (!s) return NULL; /* 内存不足。 */
+    s->profile_cpu_ctc = cpu_head && profile && !strcmp(profile, "1"); /* 日常处理不额外读取时钟。 */
     s->api=OrtGetApiBase()->GetApi(ORT_API_VERSION); /* 核验编译时接口版本。 */
     if (!s->api || !prefix || (!!head == !!cpu_head) || !tokens || !language || snprintf(langkey,sizeof(langkey),"lang_%s",language)>=(int)sizeof(langkey)) goto fail; /* 明确选择一个词表后端。 */
     if (check(s->api,s->api->CreateEnv(ORT_LOGGING_LEVEL_WARNING,"sensevoice", &s->env)) ||
@@ -147,10 +156,18 @@ static int cpu_ctc_ids(struct asr_hybrid *s, const float *features, size_t frame
     size_t rank = 0; /* 输出预期有批次及时间两个维度。 */
     int64_t *tokens = NULL; /* 只在输出张量生存期内读取。 */
     int rc = -1; /* 验证所有词号之后才返回成功。 */
+    struct timespec begin, end; /* 只计 ORT Run 调用，输入包装与词号检查由外层转写计时包含。 */
     if (check(s->api, s->api->CreateTensorWithDataAsOrtValue(s->memory, (void *)features,
-            frames * 512 * sizeof(float), shape, 3, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &input)) ||
-        check(s->api, s->api->Run(s->cpu_ctc, NULL, &input_name, (const OrtValue *const *)&input,
+            frames * 512 * sizeof(float), shape, 3, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &input))) goto done; /* 借用当前整句的连续特征。 */
+    int timing = s->profile_cpu_ctc && !clock_gettime(CLOCK_MONOTONIC, &begin); /* 时钟不可用时照常推理。 */
+    if (check(s->api, s->api->Run(s->cpu_ctc, NULL, &input_name, (const OrtValue *const *)&input,
             1, &output_name, 1, &output))) goto done; /* 整句只提交一次，保持量化时取值范围与原模型一致。 */
+    if (timing && !clock_gettime(CLOCK_MONOTONIC, &end)) { /* 只累计成功执行并且完整计时的调用。 */
+        s->cpu_calls++; /* 每次取一整句的最佳词号。 */
+        s->cpu_frames += frames; /* 和旧路径的 NPU 逐帧调用数对照。 */
+        s->cpu_ms += (end.tv_sec - begin.tv_sec) * 1000.0 +
+                     (end.tv_nsec - begin.tv_nsec) / 1000000.0; /* 秒与纳秒合并为毫秒。 */
+    }
     if (check(s->api, s->api->GetTensorTypeAndShape(output, &info)) ||
         check(s->api, s->api->GetTensorElementType(info, &type)) || type != ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64 ||
         check(s->api, s->api->GetDimensionsCount(info, &rank)) || rank != 2 ||
