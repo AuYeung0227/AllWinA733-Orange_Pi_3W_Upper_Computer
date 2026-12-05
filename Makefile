@@ -6,7 +6,7 @@ PKG_CONFIG ?= pkg-config
 BUILD_DIR ?= build
 TARGET := $(BUILD_DIR)/smartglass_upper
 SCREEN_TARGET := $(BUILD_DIR)/smartglass_screen
-SCREEN_OBJECTS := $(addprefix $(BUILD_DIR)/,screen_main.o screen_fb.o screen_drm.o screen_panel.o screen_archive.o screen_touch.o screen_receiver.o screen_playback.o screen_enroll.o screen_dialogue.o)
+SCREEN_OBJECTS := $(addprefix $(BUILD_DIR)/,screen_main.o screen_fb.o screen_drm.o screen_panel.o screen_archive.o wav_layout.o screen_touch.o screen_receiver.o screen_playback.o screen_enroll.o screen_dialogue.o)
 SOURCES := src/main.c src/env_check.c src/protocol.c src/recording.c src/ble.c src/archive.c
 OBJECTS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
 CORE_OBJECTS := $(BUILD_DIR)/protocol.o $(BUILD_DIR)/recording.o $(BUILD_DIR)/archive.o
@@ -81,8 +81,8 @@ $(BUILD_DIR)/test_screen_touch: tests/test_screen_touch.c $(BUILD_DIR)/screen_to
 $(BUILD_DIR)/test_screen_receiver: tests/test_screen_receiver.c $(BUILD_DIR)/screen_receiver.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) "$<" "$(BUILD_DIR)/screen_receiver.o" -lutil -o "$@"
 
-$(BUILD_DIR)/test_screen_playback: tests/test_screen_playback.c $(BUILD_DIR)/screen_archive.o $(BUILD_DIR)/screen_playback.o
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) "$<" "$(BUILD_DIR)/screen_archive.o" "$(BUILD_DIR)/screen_playback.o" $(ALSA_LDLIBS) -o "$@"
+$(BUILD_DIR)/test_screen_playback: tests/test_screen_playback.c $(BUILD_DIR)/screen_archive.o $(BUILD_DIR)/screen_playback.o $(BUILD_DIR)/wav_layout.o $(BUILD_DIR)/screen_dialogue.o
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) "$<" "$(BUILD_DIR)/screen_archive.o" "$(BUILD_DIR)/wav_layout.o" "$(BUILD_DIR)/screen_playback.o" "$(BUILD_DIR)/screen_dialogue.o" $(SQLITE_LIBS) $(JSON_LIBS) $(ALSA_LDLIBS) -o "$@"
 
 $(BUILD_DIR)/test_enrollment: tests/test_enrollment.c $(BUILD_DIR)/enroll_capture.o $(BUILD_DIR)/voice_store.o $(CORE_OBJECTS)
 	$(CC) $(CPPFLAGS) $(APP_CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) $^ $(LDLIBS) $(SQLITE_LIBS) -o "$@"
@@ -103,6 +103,7 @@ check-screen: $(SCREEN_TARGET) $(TARGET) $(BUILD_DIR)/fake_bluez $(BUILD_DIR)/te
 	sh tests/test_screen_panel.sh "./$(SCREEN_TARGET)" "$(SCREEN_FONT)" "./$(BUILD_DIR)/test_screen_playback"
 
 clean:
+	rm -f -- "$(BUILD_DIR)/test_enrollment" "$(BUILD_DIR)/libsmartglass_vip.so"
 	rm -f -- $(ENROLL_OBJECTS) $(ENROLL_OBJECTS:.o=.d) "$(ENROLL_TARGET)"
 	rm -f -- $(OBJECTS) $(OBJECTS:.o=.d) "$(TARGET)" "$(BUILD_DIR)/test_core" "$(BUILD_DIR)/test_archive" "$(BUILD_DIR)/fake_bluez"
 	rm -f -- $(SCREEN_OBJECTS) $(SCREEN_OBJECTS:.o=.d) "$(SCREEN_TARGET)" "$(BUILD_DIR)/test_screen" "$(BUILD_DIR)/test_screen_touch" "$(BUILD_DIR)/test_screen_receiver" "$(BUILD_DIR)/test_screen_playback"

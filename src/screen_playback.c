@@ -122,28 +122,30 @@ out:
     return result; /* 父进程用退出码更新提示。 */
 }
 
-int screen_playback_range(struct screen_playback *playback, const char *root, const struct screen_recording *item, const char *device,uint32_t begin_ms,uint32_t end_ms)
+int screen_playback_fd(struct screen_playback *playback,int fd,uint32_t bytes,const char *device,uint32_t begin_ms,uint32_t end_ms)
 {
     struct sigaction action = {0}; /* 子进程恢复 SIGTERM 的默认终止行为。 */
     sigset_t signals, old; /* 在 fork 前阻塞 SIGTERM，消除启动瞬间停止的丢信号窗口。 */
-    uint32_t bytes; /* 归档模块读取的有效 PCM 数据长度。 */
+
     pid_t parent, pid; /* 识别本面板和本次新建的播放进程。 */
-    int fd, error, ret; /* 处理打开失败、启动失败及子进程播放结果。 */
+    int error,ret; /* 当前函数接管已打开文件，父子进程各自关闭。 */
 
     if (0 < playback->pid) { /* 只有一个本地播放进程可以运行。 */
+        close(fd); /* 忙时也须释放调用者交来的文件。 */
         errno = EBUSY; /* 等待正在播放或正在停止的任务。 */
         return -1; /* 不叠加声音。 */
     }
-    fd = screen_archive_open(root, item, &bytes); /* 重新检查用户刚选中的完成文件。 */
-    if (0 > fd) /* 文件可能在刷新之后被移动或损坏。 */
-        return -1; /* 不开启播放进程。 */
+
+    off_t pcm_start=lseek(fd,0,SEEK_CUR); /* 归档读取器已定位于该 WAV 的真实 PCM 正文。 */
+    if (pcm_start<0) { close(fd); return -1; } /* 不对不可定位的输入播放。 */
     if (end_ms) { /* 用户在对话页选择单句。 */
-        if (begin_ms>=end_ms || (uint64_t)end_ms*32>bytes) { /* 每毫秒 32 字节，只接受文件内区间。 */
+        if (begin_ms>=end_ms || (uint64_t)begin_ms*32>=bytes || (uint64_t)(end_ms-1)*32>=bytes) { /* 最后一毫秒可只包含部分样本。 */
             close(fd); /* 不向声卡提交越界内容。 */
             errno=EINVAL; /* 用统一错误反馈无效的时间范围。 */
             return -1; /* 保留原录音。 */
         }
-        bytes=(end_ms-begin_ms)*32; /* 播放进程到句末即停止。 */
+        uint64_t stop=(uint64_t)end_ms*32; /* 防止毫秒值乘法溢出。 */
+        bytes=(uint32_t)((stop<bytes?stop:bytes)-(uint64_t)begin_ms*32); /* 最后一窗恰好停在文件末尾。 */
     }
     sigemptyset(&signals); /* 初始化本次需要阻塞的信号集合。 */
     sigaddset(&signals, SIGTERM); /* 只阻塞明确的停止信号。 */
@@ -170,7 +172,7 @@ int screen_playback_range(struct screen_playback *playback, const char *root, co
             close(fd); /* 旧位置只在移动前有效。 */
         }
         closefrom(4); /* 释放子进程继承的 DRM、evdev、字体和接收终端。 */
-        ret = playback_wav(3,bytes,device,44+(off_t)begin_ms*32); /* 在本进程读取并播放有限正文。 */
+        ret = playback_wav(3,bytes,device,pcm_start+(off_t)begin_ms*32); /* 在本进程读取并播放有限正文。 */
         close(3); /* 结束后释放 WAV 文件。 */
         _exit(0 == ret ? 0 : 1); /* 不刷新父进程复制过来的输出缓冲。 */
     }
@@ -183,6 +185,14 @@ int screen_playback_range(struct screen_playback *playback, const char *root, co
     playback->pid = pid; /* 父进程只负责等待和取消。 */
     playback->state = SCREEN_PLAYBACK_ACTIVE; /* 正在启动或播放，由退出状态报告后续结果。 */
     return 0; /* 立即返回并继续触摸及接收事件处理。 */
+}
+
+int screen_playback_range(struct screen_playback *playback,const char *root,const struct screen_recording *item,const char *device,uint32_t begin_ms,uint32_t end_ms)
+{
+    uint32_t bytes=0; /* 保存归档模块核验过的 PCM 长度。 */
+    int fd=screen_archive_open(root,item,&bytes); /* 重新核对刚才在列表中看到的完整文件。 */
+    if (fd<0) return -1; /* 文件已移动或损坏。 */
+    return screen_playback_fd(playback,fd,bytes,device,begin_ms,end_ms); /* 播放器接管并关闭文件。 */
 }
 
 int screen_playback_start(struct screen_playback *p,const char *root,const struct screen_recording *item,const char *device)

@@ -2,6 +2,8 @@
 #include <json-c/json.h> /* 对 JSON 字符串、数字和转义按标准解析。 */
 #include <sqlite3.h> /* 界面使用只读连接，后台负责写入。 */
 #include <limits.h> /* 验证结果和数据库路径。 */
+#include <fcntl.h> /* 按已核验的私有目录逐级读取登记原音。 */
+#include <unistd.h> /* 回收临时打开的目录。 */
 #include <stdio.h> /* 格式化匿名和本地人物显示名。 */
 #include <stdlib.h> /* 分配和释放分页文字。 */
 #include <string.h> /* 安全复制中文显示内容。 */
@@ -24,6 +26,38 @@ static sqlite3 *open_index(const char *root)
     }
     sqlite3_busy_timeout(db,100); /* 短事务期间最多等待一百毫秒。 */
     return db; /* 调用者持有只读连接。 */
+}
+
+int screen_enroll_wav(const char *root,const char *device,int slot,int person,long long request,uint32_t *bytes)
+{
+    sqlite3 *db=open_index(root); /* 回听不修改库，也不需要连接眼镜。 */
+    sqlite3_stmt *q=NULL; /* 同一次登记优先，否则使用该槽最近正式保存的登记。 */
+    int root_fd=-1,bank=-1,session=-1,fd=-1; /* 目录逐级打开，最终已验证 WAV 归调用者。 */
+    const char *sql="SELECT e.dir FROM enrollment e WHERE e.device=? AND e.slot=? AND (?=0 OR e.person=?) AND e.result=0 AND e.state IN ('sample','active','quality') AND (e.id=? OR e.id IN (SELECT enroll FROM slots WHERE device=e.device AND slot=e.slot)) ORDER BY (e.id=?) DESC LIMIT 1"; /* 每项选择均绑定参数。 */
+    if (!db || !device || sqlite3_prepare_v2(db,sql,-1,&q,NULL)!=SQLITE_OK) goto out; /* 没有可打开的登记。 */
+    sqlite3_bind_text(q,1,device,-1,SQLITE_TRANSIENT); /* 同一副眼镜的槽位。 */
+    sqlite3_bind_int(q,2,slot); /* 使用当前屏幕选中的槽。 */
+    sqlite3_bind_int(q,3,person); /* 新建人物时可听选中槽已保存的样本。 */
+    sqlite3_bind_int(q,4,person); /* 复录时只选择对应人物。 */
+    sqlite3_bind_int64(q,5,request); /* 刚完成的会话无需等待新的模板。 */
+    sqlite3_bind_int64(q,6,request); /* 当前会话排第一。 */
+    if (sqlite3_step(q)!=SQLITE_ROW) goto out; /* 明确失败的登记没有可回听文件。 */
+    const char *path=(const char *)sqlite3_column_text(q,0); /* 旧数据中路径可能是绝对或相对的。 */
+    const char *name=path?strrchr(path,'/'):NULL; /* 仅接受本程序 mkdtemp 产生的目录名。 */
+    if (!name || strncmp(++name,"enroll-",7) || strlen(name)!=13) goto out; /* 禁止从其他位置挑选文件。 */
+    root_fd=open(root,O_RDONLY|O_DIRECTORY|O_CLOEXEC); /* 用户指定的录音根。 */
+    if (root_fd<0) goto out; /* 根目录不可用。 */
+    bank=openat(root_fd,".voicehub",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC); /* 禁止将私有目录重定向。 */
+    if (bank<0) goto out; /* 尚无登记资料。 */
+    session=openat(bank,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC); /* 重启后也用这个已发布会话。 */
+    if (session>=0) fd=screen_archive_wav_in(session,0,bytes); /* 与正常录音采用同样的 PCM 与长度检查。 */
+out:
+    if (session>=0) close(session); /* 打开的 WAV 独立于会话目录。 */
+    if (bank>=0) close(bank); /* 回收私有库目录。 */
+    if (root_fd>=0) close(root_fd); /* 不再访问根目录。 */
+    sqlite3_finalize(q); /* 归还读语句。 */
+    sqlite3_close(db); /* 避免长期锁住录音库。 */
+    return fd; /* 播放端接管这个文件。 */
 }
 
 int screen_enroll_state(const char *root,long long request,char *text,size_t capacity)
@@ -110,7 +144,8 @@ int screen_dialogue_load(struct screen_dialogue *d,const char *root,const struct
     screen_dialogue_close(d); /* 清理上次打开的录音。 */
     strcpy(d->status,item->recovered?"恢复片段，可回听原音":"等待后台入队"); /* 旧资料尚在扫描时仍可进入。 */
     if (!db) return 0; /* 后台尚未建立索引。 */
-    snprintf(rel,sizeof(rel),"%s/%s/audio.wav",item->day,item->name); /* 与后台 sources 表同一相对路径。 */
+    if (!strcmp(item->day,"SD")) snprintf(rel,sizeof(rel),"SD/%s",item->name); /* 与后台扫描卡内文件的路径一致。 */
+    else snprintf(rel,sizeof(rel),"%s/%s/audio.wav",item->day,item->name); /* 与后台 sources 表同一相对路径。 */
     if (!item->recovered && sqlite3_prepare_v2(db,"SELECT j.id,j.state FROM sources s JOIN jobs j ON s.sha=j.sha WHERE s.path=? ORDER BY j.id DESC LIMIT 1",-1,&q,NULL)==SQLITE_OK) { /* 等待、运行、失败均可显示。 */
         sqlite3_bind_text(q,1,rel,-1,SQLITE_TRANSIENT); /* 绑定选择的录音。 */
         if (sqlite3_step(q)==SQLITE_ROW) { /* 后台已接收该资料。 */

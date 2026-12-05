@@ -1,4 +1,5 @@
 #include "analysis_models.h" /* 命令行只管理文件、任务和本地模型调用。 */
+#include "wav_layout.h" /* 一次核对 RIFF，后续只读取当前窗口。 */
 
 #include <errno.h> /* 文件、任务锁、取消错误使用对应的 errno。 */
 #include <fcntl.h> /* 只读开启录音和本地模型。 */
@@ -14,6 +15,13 @@
 #include <unistd.h> /* 操作本地描述符、临时文件及用户名标识。 */
 
 static volatile sig_atomic_t interrupted; /* 处理器只写标志，其他资源由 main 回收。 */
+
+struct audio_source {
+    FILE *stream; /* 在整次读取期间持有同一个源文件。 */
+    struct stat before; /* 发布前重验输入是否仍是原文件。 */
+    long offset; /* 真实数据块可能位于 SD 录音的元数据之后。 */
+    uint32_t bytes; /* 全部 PCM 的有效字节数。 */
+};
 
 struct model_files {
     char asr[PATH_MAX]; /* SenseVoice INT8 模型完整路径。 */
@@ -33,7 +41,7 @@ static void usage(FILE *out)
 {
     fprintf(out, "用法：smartglass_analyze INPUT.wav OUTPUT.json --asr-dir DIR --speaker-dir DIR\n"
                  "      [--language auto|zh|en|yue|ja|ko] [--threads 1..4] [--speaker-count 1..8]\n"
-                 "只分析已完成的单声道 16 kHz PCM16 WAV，每次最多 %d 秒。默认一线程和自动估算人数。\n",
+                 "每窗最多 %d 秒，长文件可加 --windowed yes 自动分窗。输入为单声道 16 kHz PCM16 WAV。\n",
             ANALYSIS_MAX_SECONDS); /* 明确模型目录和固定输入格式。 */
 }
 
@@ -55,6 +63,7 @@ static int parse_options(int argc, char **argv, const char **asr_dir, const char
             *asr_dir = value; /* 用显式目录替代公开模型下载。 */
         else if (!strcmp(name, "--speaker-dir")) /* 本目录存放说话人模型。 */
             *speaker_dir = value; /* 使用本地已有的模型文件。 */
+        else if (!strcmp(name,"--windowed") && !strcmp(value,"yes")) options->windowed=1; /* 明确允许自动处理长文件。 */
         else if (!strcmp(name, "--language")) { /* 将支持的语言传给 SenseVoice。 */
             if (strcmp(value, "auto") && strcmp(value, "zh") && strcmp(value, "en") &&
                 strcmp(value, "yue") && strcmp(value, "ja") && strcmp(value, "ko")) /* 不把未知语言传给运行库。 */
@@ -147,45 +156,26 @@ static int acquire_job(void)
     return fd; /* 持有直到 main 释放，进程终止后内核自动释放。 */
 }
 
-static int load_audio(const char *path, float **audio, int32_t *samples)
+static int open_audio(const char *path,struct audio_source *source,int windowed)
 {
-    struct stat before, after; /* 用相同描述符核对读取期间输入是否变化。 */
-    int fd, ret = -1, saved; /* 集中管理文件与错误码。 */
-    FILE *file; /* RIFF 读取函数通过标准文件流定位数据块。 */
-
-    fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC); /* 只读，避免在管道上等待录音。 */
-    if (0 > fd) /* 路径缺失或权限不够。 */
-        return -1; /* 让 main 打印具体路径。 */
-    file = fdopen(fd, "rb"); /* 将现有描述符移交给标准文件流。 */
-    if (NULL == file) { /* 未成功接管时由本函数关闭描述符。 */
-        saved = errno; /* 保留实际失败原因。 */
-        close(fd); /* 归还未移交的描述符。 */
-        errno = saved; /* 输出 fdopen 返回的错误。 */
-        return -1; /* 此时尚未加载音频。 */
+    int fd=open(path,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW); /* 后续一直用同一文件，拒绝目录链接替换。 */
+    if (fd<0) return -1; /* 无法读取输入。 */
+    source->stream=fdopen(fd,"rb"); /* 输出清理路径接管文件流。 */
+    if (!source->stream) { /* 没有流接管文件。 */
+        int error=errno; /* 保留错误。 */
+        close(fd); /* 回收原描述符。 */
+        errno=error; /* 交给调用者报告。 */
+        return -1; /* 不继续读取。 */
     }
-    if (0 > fstat(fd, &before)) /* 输入属性必须可读。 */
-        goto out; /* fclose 会统一关闭描述符。 */
-    if (!S_ISREG(before.st_mode)) { /* 不分析设备、目录或管道。 */
-        errno = EINVAL; /* 输入必须是完整已保存的录音文件。 */
-        goto out; /* 避免误读非录音数据。 */
+    if (fstat(fd,&source->before) || !S_ISREG(source->before.st_mode) || wav_layout(source->stream,&source->offset,&source->bytes)) return -1; /* 原件应是封存的标准录音。 */
+    if (!windowed && source->bytes>2u*ANALYSIS_RATE*ANALYSIS_MAX_SECONDS) { /* 原命令保持单窗内存上限。 */
+        errno=EFBIG; /* 可以使用后台的多窗模式处理。 */
+        return -1; /* 不分配大缓冲。 */
     }
-    if (0 > analysis_read_wav(file, audio, samples) || 0 > fstat(fd, &after)) /* 验证 WAV 并重新读取属性。 */
-        goto out; /* WAV 格式与系统异常保留各自的失败原因。 */
-    if (before.st_size != after.st_size || before.st_mtim.tv_sec != after.st_mtim.tv_sec ||
-        before.st_mtim.tv_nsec != after.st_mtim.tv_nsec) { /* 防止分析一个正在被追加或修改的 WAV。 */
-        errno = EBUSY; /* 用户应等录音文件完整发布后重试。 */
-        goto out; /* main 会释放可能已读取的缓冲。 */
-    }
-    ret = 0; /* 输入读取完毕。 */
-out:
-    saved = errno; /* 清理过程不覆盖更早的错误。 */
-    if (0 != fclose(file) && !ret) /* 只在前面成功时报告新的关闭错误。 */
-        return -1; /* 仍由 main 释放音频。 */
-    errno = saved; /* 保留 WAV 验证或读取错误。 */
-    return ret; /* 只有读取完整且属性稳定时才交给模型。 */
+    return 0; /* 输入边界已明确。 */
 }
 
-static int write_result(FILE *out, const float *audio, int32_t samples, const struct analysis_options *options)
+static int write_result(FILE *out,const struct audio_source *source,const struct analysis_options *options)
 {
     struct timespec start, end; /* 用单调时钟计算任务耗时。 */
     struct rusage usage_info; /* 本任务进程的峰值驻留内存。 */
@@ -196,17 +186,44 @@ static int write_result(FILE *out, const float *audio, int32_t samples, const st
     if (0 > clock_gettime(CLOCK_MONOTONIC, &start)) /* 失败时不生成无法验证耗时的结果。 */
         return -1; /* 保留时钟错误。 */
     version = analysis_runtime_version(); /* 获取实际使用的模型运行库版本。 */
-    audio_ms = samples / (ANALYSIS_RATE / 1000); /* 输出基于原始录音的毫秒长度。 */
+    uint32_t samples=source->bytes/2; /* 整条音频的真实样本数。 */
+    audio_ms=((uint64_t)samples+15)/16; /* 最后一段不足一毫秒向上取整，可完整回听。 */
     if (0 < options->speaker_count) /* 只有显式指定人数才写入数字。 */
         snprintf(expected, sizeof(expected), "%d", options->speaker_count); /* 已在参数检查中限制为 1 到 8。 */
     if (0 > fprintf(out, "{\n  \"schema\": 1,\n  \"audio_ms\": %lld,\n  \"language\": ", audio_ms) ||
         0 > analysis_json_string(out, options->language) || fputs(",\n  \"runtime\": ", out) == EOF ||
         0 > analysis_json_string(out, version ? version : "unknown") ||
+        fputs(",\n  \"configured_backends\": {\"speaker\": ",out)==EOF ||
+        0 > analysis_json_string(out,getenv("SMARTGLASS_VOICE_HEAD")?"cpu+vip-projection":"cpu") ||
+        fputs(", \"asr\": ",out)==EOF ||
+        0 > analysis_json_string(out,getenv("SMARTGLASS_ASR_ENCODER")?"cpu+vip-encoder+vip-ctc":getenv("SMARTGLASS_ASR_HEAD")?"cpu+vip-ctc":"cpu") ||
+        fputs("},\n  \"pipeline_sha256\": ",out)==EOF ||
+        (getenv("SMARTGLASS_RECIPE")?analysis_json_string(out,getenv("SMARTGLASS_RECIPE")):fputs("null",out)==EOF?-1:0)<0 || /* 标明部署配置，硬件实际运行次数另记。 */
         0 > fprintf(out, ",\n  \"threads\": %d,\n  \"speaker_count_expected\": %s,\n  \"segments\": [",
                     options->threads, expected)) /* 保留运行参数，不写用户路径或声纹向量。 */
         return -1; /* 不继续推理一个已经无法写入的结果。 */
-    if (0 > analysis_write_segments(out, audio, samples, options, &interrupted)) /* 依次处理当前录音中的不同模型阶段。 */
-        return -1; /* 模型详情已在失败阶段打印。 */
+    struct analysis_options window=*options; /* 本窗偏移不会修改调用者状态。 */
+    for (uint64_t at=0;at<source->bytes && !interrupted;) { /* 一个窗口释放后再读取下一窗。 */
+        uint32_t bytes=(uint32_t)(source->bytes-at); /* 文件最多为 RIFF 的 32 位数据长度。 */
+        uint32_t maximum=2u*ANALYSIS_RATE*ANALYSIS_MAX_SECONDS; /* 浮点录音每窗最多约 19 MB。 */
+        if (bytes>maximum) bytes=maximum; /* 末窗允许短于五分钟。 */
+        float *audio=NULL; /* 本次窗口的实际音频缓冲。 */
+        int32_t count=0; /* 已验证本窗样本数。 */
+        if (analysis_read_window(source->stream,source->offset+(long)at,bytes,&audio,&count)) return -1; /* 完整读取后才送给模型。 */
+        window.offset_ms=(int)(at/32); /* 所有时间都以整条录音开头为零点。 */
+        window.window_number=source->bytes>maximum?(int)(at/maximum)+1:0; /* 匿名簇只在本窗内有效。 */
+        long before=ftell(out); /* 全静音窗口不会写出任何行。 */
+        int rc=analysis_write_segments(out,audio,count,&window,&interrupted); /* 已登记的人物仍共用同一全局编号。 */
+        free(audio); /* 后一个窗口不会与本窗同时占用内存。 */
+        if (rc<0 || before<0 || ftell(out)<before) return -1; /* 模型或结果写入错误不发布。 */
+        if (ftell(out)>before) window.has_previous=1; /* 下一个有文字的窗口需要 JSON 分隔符。 */
+        at+=bytes; /* 紧挨上一窗，无遗漏或重复样本。 */
+    }
+    struct stat after; /* 发布之前拒绝推理期间被修改的原声音频。 */
+    if (fstat(fileno(source->stream),&after) || source->before.st_size!=after.st_size || source->before.st_mtim.tv_sec!=after.st_mtim.tv_sec || source->before.st_mtim.tv_nsec!=after.st_mtim.tv_nsec) { /* 核对长度和修改时间。 */
+        errno=EBUSY; /* 保留源文件待下次稳定后重试。 */
+        return -1; /* 不发布不一致的结果。 */
+    }
     if (interrupted) { /* 取消发生在最后一段模型执行期间时仍然有效。 */
         errno = EINTR; /* 不发布该结果。 */
         return -1; /* main 清理未发布文件。 */
@@ -218,7 +235,7 @@ static int write_result(FILE *out, const float *audio, int32_t samples, const st
                        elapsed_ms, elapsed_ms * ANALYSIS_RATE / samples, usage_info.ru_maxrss) ? -1 : 0; /* 用实际样本数计算 RTF，Linux 的 ru_maxrss 单位是 KiB。 */
 }
 
-static int publish_result(const char *output, const float *audio, int32_t samples,
+static int publish_result(const char *output,const struct audio_source *source,
                           const struct analysis_options *options)
 {
     char temporary[PATH_MAX]; /* 临时结果留在最终结果所在目录。 */
@@ -239,7 +256,7 @@ static int publish_result(const char *output, const float *audio, int32_t sample
         close(fd); /* 没有文件流可以关闭。 */
         goto remove_temp; /* 删除本次刚创建的临时文件。 */
     }
-    if (0 > write_result(file, audio, samples, options) || 0 != fflush(file) || 0 > fsync(fd)) { /* 全部文字完成并同步文件数据后才发布。 */
+    if (0 > write_result(file,source,options) || 0 != fflush(file) || 0 > fsync(fd)) { /* 全部文字完成并同步文件数据后才发布。 */
         saved = errno; /* 保存推理、缓冲写入或磁盘错误。 */
         fclose(file); /* 失败路径同样关闭文件，避免泄漏。 */
         goto remove_temp; /* 半成品不出现在最终结果路径。 */
@@ -268,8 +285,7 @@ int main(int argc, char **argv)
     struct sigaction stop = {0}; /* 初始化 SIGINT 和 SIGTERM 的处理方式。 */
     struct stat existing; /* 在启动模型前检查输出文件是否已经存在。 */
     const char *asr_dir = NULL, *speaker_dir = NULL; /* 必须由命令行指定模型来源。 */
-    float *audio = NULL; /* WAV 读取成功后由 main 持有样本。 */
-    int32_t samples = 0; /* 原始录音的样本数。 */
+    struct audio_source source={0}; /* 同一文件支持原生分卷录音和长 SD WAV。 */
     int job_fd, status = EXIT_FAILURE; /* 失败时统一回收任务锁与音频。 */
 
     if (2 == argc && !strcmp(argv[1], "--help")) { /* 单独帮助不要求部署模型。 */
@@ -302,20 +318,20 @@ int main(int argc, char **argv)
             perror("语音分析任务锁"); /* 保留系统错误信息。 */
         return EXIT_FAILURE; /* 当前任务未开始。 */
     }
-    if (0 > load_audio(argv[1], &audio, &samples)) { /* 在加载模型前确认 WAV 完整及输入边界。 */
+    if (open_audio(argv[1],&source,options.windowed)) { /* 模型加载前校验整份 WAV。 */
         perror(argv[1]); /* 报告格式、长度或读取原因。 */
         goto out; /* 释放可能已加载的 PCM 和任务锁。 */
     }
     if (0 > prepare_models(&options, &files, asr_dir, speaker_dir)) /* 不允许模型文件缺失时生成猜测结果。 */
         goto out; /* 具体缺失路径已在准备阶段打印。 */
-    if (0 > publish_result(argv[2], audio, samples, &options)) { /* 只发布完整且尚不存在的新结果。 */
+    if (0 > publish_result(argv[2], &source, &options)) { /* 只发布完整且尚不存在的新结果。 */
         perror(argv[2]); /* 打印模型、取消或新结果路径的错误。 */
         goto out; /* 清理剩余资源。 */
     }
     printf("离线分析结果：%s\n", argv[2]); /* 输出路径供用户在本机查看。 */
     status = EXIT_SUCCESS; /* 完整结果已经发布。 */
 out:
-    free(audio); /* 归还源录音浮点样本。 */
+    if (source.stream) fclose(source.stream); /* 成功或中断均释放所选的原始录音。 */
     close(job_fd); /* 退出时释放同一用户的分析任务锁。 */
     return status; /* 用系统程序退出码传递结果。 */
 }

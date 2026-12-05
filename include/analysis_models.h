@@ -13,6 +13,7 @@ struct analysis_options {
     const char *language; /* 传给 SenseVoice 的语言参数。 */
     int threads; /* CPU 推理线程数量。 */
     int speaker_count; /* 正数表示已知人数，-1 表示自动聚类。 */
+    int windowed,window_number,offset_ms,has_previous; /* 后台将长 WAV 分窗读取，输出用整条录音上的时间。 */
 };
 
 int analysis_write_segments(FILE *out, const float *audio, int32_t samples,

@@ -5,6 +5,8 @@
 #include <unistd.h> /* 关闭测试打开的 WAV。 */
 #include "screen_archive.h" /* 使用真实归档验证器。 */
 #include "screen_playback.h" /* 使用真实 ALSA 播放器。 */
+#include "screen_dialogue.h" /* 检查登记样本只回听正确的设备和槽位。 */
+#include <sqlite3.h> /* 仅用合成的临时索引模拟已经封存的登记。 */
 
 static void wait_playback(struct screen_playback *playback, enum screen_playback_state state)
 {
@@ -27,6 +29,30 @@ int main(int argc, char **argv)
     uint32_t bytes; /* 可播放的单声道 PCM16 字节数。 */
     int fd; /* 只读取已经发布的本地 WAV。 */
 
+    if (argc==3 && !strcmp(argv[2],"enroll")) { /* 模拟刚结束和重启后两种回听场景。 */
+        char path[4096]; /* 临时测试目录的 SQLite 路径。 */
+        sqlite3 *db=NULL; /* 本用例只接触脚本的临时数据库。 */
+        assert(snprintf(path,sizeof(path),"%s/.voicehub/index.sqlite",argv[1])<(int)sizeof(path)); /* 防止路径截断。 */
+        assert(sqlite3_open(path,&db)==SQLITE_OK); /* 创建一次性的合成状态。 */
+        assert(sqlite3_exec(db,"CREATE TABLE enrollment(id,dir,device,slot,person,result,state);CREATE TABLE slots(device,slot,enroll);INSERT INTO enrollment VALUES(10,'./.voicehub/enroll-a1B2c3','eye',4,1,0,'active');INSERT INTO slots VALUES('eye',4,10)",NULL,NULL,NULL)==SQLITE_OK); /* 登记号与人物号分别测试。 */
+        sqlite3_close(db); /* 屏幕应使用自己的只读连接。 */
+        fd=screen_enroll_wav(argv[1],"eye",4,1,10,&bytes); /* 刚结束的请求。 */
+        assert(fd>=0 && bytes==1280); /* 已取得正式 WAV。 */
+        close(fd); /* 下面重新模拟面板重启。 */
+        assert(screen_enroll_wav(argv[1],"other",4,1,10,&bytes)<0); /* 不会回听其他设备的人物。 */
+        assert(screen_enroll_wav(argv[1],"eye",3,1,10,&bytes)<0); /* 不跨槽误播。 */
+        fd=screen_enroll_wav(argv[1],"eye",4,0,0,&bytes); /* 重启后凭当前槽找出原样本。 */
+        assert(fd>=0 && !screen_playback_fd(&playback,fd,bytes,"test_interval",20,35)); /* 实际输出落到文件回环。 */
+        wait_playback(&playback,SCREEN_PLAYBACK_IDLE); /* 下游逐字节比对。 */
+        return 0; /* 这次测试没有使用扬声器。 */
+    }
+    if (argc==3 && !strcmp(argv[2],"sd")) { /* 独立核对有扩展块的补传 WAV。 */
+        assert(!screen_archive_read(argv[1],items,8,&count) && count==1); /* 只有一条正式 SD 录音。 */
+        assert(!strcmp(items[0].day,"SD") && items[0].duration_ms==40); /* 元数据不算播放时长。 */
+        assert(!screen_playback_range(&playback,argv[1],&items[0],"test_interval",20,35)); /* 必须从真实 PCM 起点加偏移。 */
+        wait_playback(&playback,SCREEN_PLAYBACK_IDLE); /* 文件声卡回环供脚本比对。 */
+        return 0; /* 全程静音。 */
+    }
     assert(2 == argc); /* 需要临时合成归档目录。 */
     assert(0 == screen_archive_read(argv[1], items, 8, &count) && 7 == count); /* 六条正常 WAV 加一条已验证的恢复前缀。 */
     assert(!strcmp(items[0].day, "2026-12-02") && !strcmp(items[0].name, "20261202_121000_00006")); /* 目录与降序记录均正确。 */

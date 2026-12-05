@@ -105,4 +105,19 @@ cmp "$work/expected.raw" "$work/stereo-48000-2.raw"
 dd if=/dev/zero bs=2880 count=1 2>/dev/null | tr '\000' '\001' | cmp - "$work/interval.raw"
 dd if="$fixture" bs=1 skip=44 2>/dev/null | cmp - "$work/mono-16000-1.raw"
 
+# 给同一段声音加 468 字节 JUNK，使 PCM 正文从第 512 字节开始。
+mkdir -p "$work/card/SD"
+{
+    printf 'RIFF\370\006\000\000'
+    dd if="$fixture" bs=1 skip=8 count=28 2>/dev/null
+    printf 'JUNK\314\001\000\000'
+    dd if=/dev/zero bs=460 count=1 2>/dev/null
+    dd if="$fixture" bs=1 skip=36 2>/dev/null
+} > "$work/card/SD/segment_001.wav"
+ALSA_CONFIG_PATH="$work/alsa.conf" "$playback_test" "$work/card" sd
+dd if=/dev/zero bs=2880 count=1 2>/dev/null | tr '\000' '\001' | cmp - "$work/interval.raw"
+mkdir -p "$work/registered/.voicehub/enroll-a1B2c3"
+cp "$fixture" "$work/registered/.voicehub/enroll-a1B2c3/audio.wav"
+ALSA_CONFIG_PATH="$work/alsa.conf" "$playback_test" "$work/registered" enroll
+dd if=/dev/zero bs=2880 count=1 2>/dev/null | tr '\000' '\001' | cmp - "$work/interval.raw"
 printf 'PASS: panel preview, complete WAV selection, empty state and no overwrite\n'

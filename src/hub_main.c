@@ -3,6 +3,7 @@
 #include <errno.h> /* 判断文件消失、磁盘满和信号。 */
 #include <fcntl.h> /* 锁文件在执行子程序时自动关闭。 */
 #include <ftw.h> /* 按目录枚举，可处理超过界面容量的旧录音。 */
+#include <openssl/evp.h> /* 用一组模型和处理版本标识每份结果。 */
 #include <signal.h> /* 服务退出时让子进程正常收尾。 */
 #include <stdlib.h> /* 环境变量、路径和空间阈值。 */
 #include <string.h> /* 只识别已经封存的录音文件。 */
@@ -13,11 +14,38 @@
 
 static struct voice_store store; /* nftw 回调与主循环在同一进程串行运行。 */
 static char root_path[PATH_MAX],program[PATH_MAX],voice_tag[65]; /* 根目录标准化，文件键保持稳定。 */
+static char pipeline_tag[65]; /* 任务键覆盖声音、文字、分人与实际选择的硬件图。 */
 static volatile sig_atomic_t stopping; /* 信号处理函数只修改退出标志。 */
 static void stop_service(int sig)
 {
     (void)sig; /* 两个停止信号采用相同的关闭顺序。 */
     stopping=1; /* 主循环负责清理和等待子进程。 */
+}
+
+static int pipeline_digest(const char *asr,const char *vad,const char *seg,const char *emb)
+{
+    char ctc[PATH_MAX],tokens[PATH_MAX],hash[65]; /* 保存转写权重、词表路径及顺序散列。 */
+    const char *switches[]={"SMARTGLASS_VOICE_PREFIX","SMARTGLASS_VOICE_HEAD","SMARTGLASS_ASR_PREFIX","SMARTGLASS_ASR_HEAD","SMARTGLASS_ASR_ENCODER"}; /* 路径改变但内容不变不会重复分析。 */
+    if (snprintf(ctc,sizeof(ctc),"%s/model.int8.onnx",asr)>=(int)sizeof(ctc) || snprintf(tokens,sizeof(tokens),"%s/tokens.txt",asr)>=(int)sizeof(tokens)) return -1; /* 拒绝截短的模型路径。 */
+    const char *files[]={ctc,tokens,vad,seg,emb,NULL,NULL,NULL,NULL,NULL}; /* 固定顺序区分每份模型的任务。 */
+    unsigned char digest[EVP_MAX_MD_SIZE]; /* 接收 SHA-256 的二进制结果。 */
+    unsigned int size=0; /* 校验摘要长度。 */
+    EVP_MD_CTX *ctx=EVP_MD_CTX_new(); /* 创建只处理短摘要的上下文。 */
+    const char version[]="voice-hub-dialogue-v2"; /* 算法改变时升级，旧对话可留作核对。 */
+    int rc=-1; /* 失败时不接受缺少配置的缓存。 */
+    if (!ctx || EVP_DigestInit_ex(ctx,EVP_sha256(),NULL)!=1 || EVP_DigestUpdate(ctx,version,sizeof(version))!=1 || EVP_DigestUpdate(ctx,voice_tag,65)!=1) goto done; /* 纳入完整声纹权重。 */
+    for (size_t i=0;i<sizeof(switches)/sizeof(switches[0]);i++) files[5+i]=getenv(switches[i]); /* 硬件加速可分项启用。 */
+    for (size_t i=0;i<sizeof(files)/sizeof(files[0]);i++) { /* 每次只流式读取一个文件。 */
+        strcpy(hash,"cpu"); /* 未启用的硬件层也占自己的固定位置。 */
+        if (files[i] && voice_digest(files[i],hash)) goto done; /* 配置指向缺失模型时不能使用旧结果。 */
+        if (EVP_DigestUpdate(ctx,hash,strlen(hash)+1)!=1) goto done; /* 收录终止字符以区分每项。 */
+    }
+    if (EVP_DigestFinal_ex(ctx,digest,&size)!=1 || size!=32) goto done; /* 只接受完整摘要。 */
+    for (unsigned int i=0;i<size;i++) snprintf(pipeline_tag+2*i,3,"%02x",digest[i]); /* 保存为可移植的十六进制任务键。 */
+    rc=setenv("SMARTGLASS_RECIPE",pipeline_tag,1); /* 发布的对话会记录同一个配置指纹。 */
+done:
+    EVP_MD_CTX_free(ctx); /* 文件散列完成后立即释放。 */
+    return rc; /* 调用者决定能否启动本轮后台。 */
 }
 
 static int record_file(const char *full,const struct stat *st,int type,struct FTW *where)
@@ -55,7 +83,7 @@ static int record_file(const char *full,const struct stat *st,int type,struct FT
     }
     if (voice_prepare(store.db,&q,"INSERT OR IGNORE INTO jobs(sha,model) VALUES(?,?)")) return FTW_STOP; /* 唯一约束承受扫描重试。 */
     sqlite3_bind_text(q,1,sha,-1,SQLITE_TRANSIENT); /* 相同内容仅分析一次。 */
-    sqlite3_bind_text(q,2,voice_tag,-1,SQLITE_TRANSIENT); /* 保留不同声纹模型版本的历史结果。 */
+    sqlite3_bind_text(q,2,pipeline_tag,-1,SQLITE_TRANSIENT); /* 模型与后端改变时保留不同版本。 */
     return voice_done(q)?FTW_STOP:FTW_CONTINUE; /* 其余录音继续入队。 */
 }
 
@@ -94,7 +122,7 @@ static int next_job(const char *asr,const char *speakers)
     sqlite3_int64 id; /* 项目内部的结果编号。 */
     int rc,tries; /* 重试上限及运行结果。 */
     if (voice_prepare(store.db,&q,"SELECT j.id,s.path,j.tries,j.sha FROM jobs j JOIN sources s ON s.sha=j.sha WHERE j.model=? AND j.state IN ('queued','retry') AND j.eligible<=unixepoch() ORDER BY j.id,s.path LIMIT 1")) return -1; /* 保证恢复时按登记顺序继续。 */
-    sqlite3_bind_text(q,1,voice_tag,-1,SQLITE_TRANSIENT); /* 只跑当前部署的模型。 */
+    sqlite3_bind_text(q,1,pipeline_tag,-1,SQLITE_TRANSIENT); /* 只处理当前这组分析模型。 */
     rc=sqlite3_step(q); /* 读取待处理任务。 */
     if (rc!=SQLITE_ROW) { /* 空队列或数据库错误。 */
         sqlite3_finalize(q); /* 释放读锁。 */
@@ -109,7 +137,7 @@ static int next_job(const char *asr,const char *speakers)
     snprintf(output,sizeof(output),"%s/job-%lld.json",store.dir,(long long)id); /* 输出在私有目录内原子发布。 */
     snprintf(exe,sizeof(exe),"%s/smartglass_analyze",program); /* 无需 PATH 或 shell。 */
     if (set_state(id,"running",0)) return -1; /* 先持久化运行中状态。 */
-    char *args[]={exe,input,output,"--asr-dir",(char *)asr,"--speaker-dir",(char *)speakers,"--language","zh",NULL}; /* 默认普通话，离线单进程。 */
+    char *args[]={exe,input,output,"--asr-dir",(char *)asr,"--speaker-dir",(char *)speakers,"--language","zh","--windowed","yes",NULL}; /* 默认普通话，离线单进程。 */
     struct stat result; /* 上一次在发布 JSON 后断电时可直接采用。 */
     rc=lstat(output,&result)==0 && S_ISREG(result.st_mode) && result.st_size>2 ? 0 : child_run(args); /* 已原子发布的本机结果不重复推理。 */
     char verified[65]; /* 核验正在分析的文件仍代表同一任务。 */
@@ -145,6 +173,7 @@ int main(int argc,char **argv)
     if (snprintf(vad,sizeof(vad),"%s/silero_vad.onnx",argv[3])>=(int)sizeof(vad) ||
         snprintf(seg,sizeof(seg),"%s/segmentation.int8.onnx",argv[4])>=(int)sizeof(seg) ||
         snprintf(emb,sizeof(emb),"%s/campplus-zh-cn.onnx",argv[4])>=(int)sizeof(emb)) goto done; /* 每个模型路径都要完整。 */
+    if (pipeline_digest(argv[3],vad,seg,emb)) goto done; /* 启动时核验全套模型一次。 */
     snprintf(lock_path,sizeof(lock_path),"%s/worker.lock",store.dir); /* 内核随进程退出释放锁。 */
     lock=open(lock_path,O_RDWR|O_CREAT|O_CLOEXEC|O_NOFOLLOW,0600); /* 不跟随其他文件。 */
     if (lock<0 || flock(lock,LOCK_EX|LOCK_NB)) { /* 服务已经运行时拒绝第二个后台。 */

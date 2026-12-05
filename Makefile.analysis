@@ -4,12 +4,13 @@ SHERPA_DIR ?=
 CPPFLAGS += -D_POSIX_C_SOURCE=200809L -Iinclude
 CFLAGS ?= -std=c11 -O2
 WARNINGS := -Wall -Wextra -Wpedantic -Wformat=2 -Wshadow
-ANALYSIS_HEADERS := include/analysis_core.h include/analysis_models.h
-ANALYSIS_SOURCES := src/analysis_main.c src/analysis_core.c src/analysis_models.c
-VOICE_SOURCES := src/voice_gallery.c src/voice_embed.c src/voice_store.c src/dialogue.c
+ANALYSIS_HEADERS := include/analysis_core.h include/analysis_models.h include/asr_features.h include/asr_hybrid.h include/voice_npu.h include/wav_layout.h
+ANALYSIS_SOURCES := src/analysis_main.c src/analysis_core.c src/wav_layout.c src/analysis_models.c
+VOICE_SOURCES := src/voice_gallery.c src/voice_embed.c src/voice_store.c src/dialogue.c src/voice_npu.c src/asr_hybrid.c src/asr_features.c
 ORT_CFLAGS ?= $(shell pkg-config --cflags libonnxruntime 2>/dev/null || pkg-config --cflags onnxruntime 2>/dev/null || echo -I/usr/include/onnxruntime)
 SQLITE_LIBS ?= -lsqlite3
-VOICE_LIBS = -L"$(SHERPA_DIR)/lib" -Wl,-rpath,"$(abspath $(SHERPA_DIR))/lib" -lsherpa-onnx-c-api -lonnxruntime $(SQLITE_LIBS) -lcrypto -lm
+FFT_LIBS ?= -lfftw3f
+VOICE_LIBS = -L"$(SHERPA_DIR)/lib" -Wl,-rpath,"$(abspath $(SHERPA_DIR))/lib" -lsherpa-onnx-c-api -lonnxruntime $(SQLITE_LIBS) -lcrypto -lm -ldl $(FFT_LIBS)
 SHERPA_HEADER := $(SHERPA_DIR)/include/sherpa-onnx/c-api/c-api.h
 SHERPA_LIB := $(SHERPA_DIR)/lib/libsherpa-onnx-c-api.so
 
@@ -26,17 +27,17 @@ $(BUILD_DIR):
 $(BUILD_DIR)/smartglass_analyze: $(ANALYSIS_SOURCES) $(ANALYSIS_HEADERS) $(VOICE_SOURCES) include/voice_gallery.h include/voice_embed.h include/voice_store.h $(wildcard $(SHERPA_HEADER) $(SHERPA_LIB)) | $(BUILD_DIR) analysis-deps
 	$(CC) $(CPPFLAGS) $(ORT_CFLAGS) -isystem "$(SHERPA_DIR)/include" $(CFLAGS) $(WARNINGS) $(LDFLAGS) $(ANALYSIS_SOURCES) $(VOICE_SOURCES) $(VOICE_LIBS) -o "$@"
 
-$(BUILD_DIR)/smartglass_voice: src/voice_main.c src/analysis_core.c src/analysis_models.c $(VOICE_SOURCES) $(ANALYSIS_HEADERS) include/voice_gallery.h include/voice_embed.h include/voice_store.h | $(BUILD_DIR) analysis-deps
+$(BUILD_DIR)/smartglass_voice: src/voice_main.c src/analysis_core.c src/wav_layout.c src/analysis_models.c $(VOICE_SOURCES) $(ANALYSIS_HEADERS) include/voice_gallery.h include/voice_embed.h include/voice_store.h | $(BUILD_DIR) analysis-deps
 	$(CC) $(CPPFLAGS) $(ORT_CFLAGS) -isystem "$(SHERPA_DIR)/include" $(CFLAGS) $(WARNINGS) $(LDFLAGS) $(filter %.c,$^) $(VOICE_LIBS) -o "$@"
 
-$(BUILD_DIR)/smartglass_hub: src/hub_main.c src/analysis_core.c src/analysis_models.c $(VOICE_SOURCES) $(ANALYSIS_HEADERS) include/voice_gallery.h | $(BUILD_DIR) analysis-deps
+$(BUILD_DIR)/smartglass_hub: src/hub_main.c src/analysis_core.c src/wav_layout.c src/analysis_models.c $(VOICE_SOURCES) $(ANALYSIS_HEADERS) include/voice_gallery.h | $(BUILD_DIR) analysis-deps
 	$(CC) $(CPPFLAGS) $(ORT_CFLAGS) -isystem "$(SHERPA_DIR)/include" $(CFLAGS) $(WARNINGS) $(LDFLAGS) $(filter %.c,$^) $(VOICE_LIBS) -o "$@"
 
-$(BUILD_DIR)/test_analysis: tests/test_analysis.c src/analysis_core.c include/analysis_core.h | $(BUILD_DIR)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) tests/test_analysis.c src/analysis_core.c -o "$@"
+$(BUILD_DIR)/test_analysis: tests/test_analysis.c src/analysis_core.c src/wav_layout.c include/analysis_core.h | $(BUILD_DIR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) tests/test_analysis.c src/analysis_core.c src/wav_layout.c -o "$@"
 
-$(BUILD_DIR)/test_analysis_cli: tests/fake_analysis_models.c src/analysis_main.c src/analysis_core.c $(ANALYSIS_HEADERS) | $(BUILD_DIR)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) tests/fake_analysis_models.c src/analysis_main.c src/analysis_core.c -o "$@"
+$(BUILD_DIR)/test_analysis_cli: tests/fake_analysis_models.c src/analysis_main.c src/analysis_core.c src/wav_layout.c $(ANALYSIS_HEADERS) | $(BUILD_DIR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) tests/fake_analysis_models.c src/analysis_main.c src/analysis_core.c src/wav_layout.c -o "$@"
 
 check-analysis: $(BUILD_DIR)/test_analysis $(BUILD_DIR)/test_analysis_cli
 	"$(BUILD_DIR)/test_analysis"

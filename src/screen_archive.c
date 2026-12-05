@@ -5,6 +5,8 @@
 #include <sys/stat.h> /* 确认 WAV 是普通文件且长度正确。 */
 #include <unistd.h> /* 读取并关闭已打开的文件。 */
 #include "screen_archive.h" /* 声明归档读取接口。 */
+#include "wav_layout.h" /* SD 录音含扩展 RIFF 块，需要按真实偏移读取。 */
+#include <time.h> /* 对 SD 副本按本地入库时间排序。 */
 
 static int archive_matches(const char *name, const char *pattern)
 {
@@ -28,7 +30,7 @@ static uint32_t archive_u32(const uint8_t *data)
     return (uint32_t)data[0] | ((uint32_t)data[1] << 8) | ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24); /* WAV 数值按小端解码，与 CPU 对齐方式无关。 */
 }
 
-static int archive_open_wav(int dir, int recovered, uint32_t *pcm_bytes)
+int screen_archive_wav_in(int dir, int recovered, uint32_t *pcm_bytes)
 {
     uint8_t header[44]; /* 本上位机生成的标准 PCM WAV 头。 */
     struct stat info; /* 实际文件大小和类型。 */
@@ -57,6 +59,7 @@ static int archive_open_wav(int dir, int recovered, uint32_t *pcm_bytes)
     if (0 == bytes || 0 != bytes % 640 || (uint64_t)bytes + 36 != archive_u32(header + 4) ||
         (uint64_t)info.st_size != (uint64_t)bytes + sizeof(header)) /* 样本必须由完整的 20 毫秒帧组成。 */
         goto invalid; /* 头部与实际文件不一致时跳过。 */
+    if (lseek(fd,44,SEEK_SET)<0) goto out; /* 普通归档的回放起点固定为数据块正文。 */
     *pcm_bytes = bytes; /* 上层可以按此值计算时长或播放数据。 */
     return fd; /* 调用者取得已核验的 WAV 文件描述符。 */
 invalid:
@@ -72,7 +75,7 @@ static void archive_insert(struct screen_recording *items, size_t capacity, size
 {
     size_t at = 0; /* 在按时间降序排列的数组中寻找插入位置。 */
 
-    while (at < *count && 0 < strcmp(items[at].name, item->name)) /* 录音名以日期时间开头，字符串顺序就是时间顺序。 */
+    while (at < *count && 0 < strcmp(items[at].order, item->order)) /* 录音名以日期时间开头，字符串顺序就是时间顺序。 */
         at++; /* 保留更新的录音在前面。 */
     if (at == capacity) /* 已有足够多的更新录音。 */
         return; /* 忽略这条较旧记录。 */
@@ -110,15 +113,16 @@ static int archive_date(int root, const char *name, struct screen_recording *ite
         if (0 > clip) /* 片段已经移动或无法访问。 */
             continue; /* 其他条目仍可显示。 */
         item.recovered = 0; /* 默认优先原始完成 WAV。 */
-        wav = archive_open_wav(clip, item.recovered, &bytes); /* 沿用播放时同一份 WAV 头校验。 */
+        wav = screen_archive_wav_in(clip, item.recovered, &bytes); /* 沿用播放时同一份 WAV 头校验。 */
         if (0 > wav && ENOENT == errno) { /* 只在找不到正常 WAV 时查看另存的恢复结果。 */
             item.recovered = 1; /* 界面必须标出这只是已验证的前缀。 */
-            wav = archive_open_wav(clip, item.recovered, &bytes); /* 对恢复 WAV 执行完全相同的检查。 */
+            wav = screen_archive_wav_in(clip, item.recovered, &bytes); /* 对恢复 WAV 执行完全相同的检查。 */
         }
         if (0 <= wav) { /* 只列出已完成且当前可播放的录音。 */
             close(wav); /* 枚举阶段不持有列表中文件的描述符。 */
             item.duration_ms = bytes / 32; /* 16kHz 单声道 16bit 相当于每毫秒 32 字节。 */
-            memcpy(item.name, entry->d_name, sizeof(item.name)); /* 名称和终止符长度已校验。 */
+            memcpy(item.name,entry->d_name,22); /* 固定 21 字节的实时片段名加结束符。 */
+            memcpy(item.order,entry->d_name,22); /* 保留实时片段原有的时间顺序。 */
             archive_insert(items, capacity, count, &item); /* 保存最近的有限条目。 */
         }
         close(clip); /* 当前片段的读取结束。 */
@@ -131,6 +135,59 @@ static int archive_date(int root, const char *name, struct screen_recording *ite
         return -1; /* 不把异常和正常末尾混为一谈。 */
     }
     return 0; /* 该日期查询完成。 */
+}
+
+static int sd_name(const char *name)
+{
+    size_t size=strlen(name); /* 固件只发布有限长度的 ASCII 文件名。 */
+    if (size<5 || size>43 || strcmp(name+size-4,".wav")) return 0; /* 部分文件和目录项不进入列表。 */
+    return strspn(name,"abcdefghijklmnopqrstuvwxyz0123456789_")==size-4; /* 仅允许固件文件基名。 */
+}
+
+static int sd_open(int dir,const char *name,uint32_t *bytes,struct stat *info)
+{
+    long start=0; /* 实际 PCM 起点可能在 512 字节边界。 */
+    int fd=openat(dir,name,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC); /* 不跟随 SD 目录中的软链接。 */
+    if (fd<0) return -1; /* 路径已发生变化。 */
+    FILE *f=fdopen(fd,"rb"); /* 用同一个文件检查结构和类型。 */
+    if (!f) { close(fd); return -1; } /* 未接管的描述符要归还。 */
+    int result=-1; /* 只有完整 WAV 才可回听。 */
+    if (!fstat(fd,info) && S_ISREG(info->st_mode) && !wav_layout(f,&start,bytes)) result=dup(fd); /* 播放持有独立描述符。 */
+    fclose(f); /* 先关闭解析流，再重置共享的读位置。 */
+    if (result>=0 && (fcntl(result,F_SETFD,FD_CLOEXEC)<0 || lseek(result,start,SEEK_SET)<0)) { /* 必须定位到真正的音频。 */
+        close(result); /* 当前位置不可用。 */
+        return -1; /* 不把元数据送进扬声器。 */
+    }
+    return result; /* 当前读位置为样本零。 */
+}
+
+static int archive_sd(int root,struct screen_recording *items,size_t capacity,size_t *count)
+{
+    int fd=openat(root,"SD",O_RDONLY|O_NOFOLLOW|O_DIRECTORY|O_CLOEXEC); /* 目录在首次补传后建立。 */
+    if (fd<0) return errno==ENOENT?0:-1; /* 缺少 SD 副本时继续列本地录音。 */
+    DIR *dir=fdopendir(fd); /* 归目录流管理。 */
+    if (!dir) { close(fd); return -1; } /* 打开目录失败。 */
+    int rc=0; /* 遍历中如有目录错误需要反馈。 */
+    for (;;) { /* 只保留最近的有限条资料。 */
+        errno=0; /* 区分正常末尾和系统故障。 */
+        struct dirent *entry=readdir(dir); /* 每次读一个本地文件名。 */
+        if (!entry) { rc=errno?-1:0; break; } /* 到达目录末尾。 */
+        if (!sd_name(entry->d_name)) continue; /* 跳过断点文件及无关资料。 */
+        struct stat st; /* 时间来自已经打开的普通文件。 */
+        uint32_t bytes=0; /* 只计算 PCM 区。 */
+        int wav=sd_open(fd,entry->d_name,&bytes,&st); /* RIFF 扩展块及长度都需通过检查。 */
+        if (wav<0) continue; /* 半成品不公开。 */
+        close(wav); /* 选择播放时再打开。 */
+        struct screen_recording item={0}; /* 当前 SD 副本。 */
+        struct tm t; /* 以本系统时间构造排序键。 */
+        if (!localtime_r(&st.st_mtime,&t) || !strftime(item.order,sizeof(item.order),"%Y%m%d_%H%M%S_00000",&t)) continue; /* 日期不可表示。 */
+        strcpy(item.day,"SD"); /* 区分资料来自卡内补传。 */
+        memcpy(item.name,entry->d_name,strlen(entry->d_name)+1); /* 名称长度已验证。 */
+        item.duration_ms=(uint32_t)(((uint64_t)bytes+31)/32); /* 允许最后不足一毫秒。 */
+        archive_insert(items,capacity,count,&item); /* 与实时录音共用触摸列表。 */
+    }
+    closedir(dir); /* 同时释放 fd。 */
+    return rc; /* 返回本轮读取结果。 */
 }
 
 int screen_archive_read(const char *root, struct screen_recording *items, size_t capacity, size_t *count)
@@ -154,6 +211,7 @@ int screen_archive_read(const char *root, struct screen_recording *items, size_t
         if (archive_matches(entry->d_name, "####-##-##") && 0 > archive_date(dirfd(days), entry->d_name, items, capacity, count) && 0 == error) /* 仅打开符合录音日期格式的目录。 */
             error = errno; /* 其他日期仍可继续扫描。 */
     }
+    if (!error && archive_sd(dirfd(days),items,capacity,count)) error=errno; /* 把已经完成的 SD WAV 一起显示。 */
     if (0 > closedir(days) && 0 == error) /* 关闭时检查系统返回值。 */
         error = errno; /* 没有更早错误时记录本次故障。 */
     if (0 != error) { /* 刷新异常时把系统错误交给调用者。 */
@@ -167,6 +225,17 @@ int screen_archive_open(const char *root, const struct screen_recording *item, u
 {
     int root_fd, day_fd, clip_fd, wav_fd = -1, error; /* 逐级获得目录句柄，保留首次失败原因。 */
 
+    if (!strcmp(item->day,"SD") && sd_name(item->name)) { /* 对卡上的逻辑 WAV 重验实际数据块位置。 */
+        struct stat info; /* 只播放仍是普通文件的条目。 */
+        root_fd=open(root,O_RDONLY|O_DIRECTORY|O_CLOEXEC); /* 仅访问这个录音根。 */
+        if (root_fd<0) return -1; /* 整个录音目录不可访问。 */
+        day_fd=openat(root_fd,"SD",O_RDONLY|O_NOFOLLOW|O_DIRECTORY|O_CLOEXEC); /* 防止目录被替换为链接。 */
+        close(root_fd); /* 子目录句柄已经独立。 */
+        if (day_fd<0) return -1; /* 已移除 SD 目录。 */
+        wav_fd=sd_open(day_fd,item->name,bytes,&info); /* 兼容带有备注和时间戳的 JUNK 块。 */
+        close(day_fd); /* 只将 WAV 交给调用者。 */
+        return wav_fd; /* 与实时归档共享正常播放入口。 */
+    }
     if (!archive_matches(item->day, "####-##-##") || !archive_matches(item->name, "########_######_#####")) { /* 仅接受本项目的归档名称。 */
         errno = EINVAL; /* 名称无效时不读取目录。 */
         return -1; /* 拒绝异常路径。 */
@@ -178,7 +247,7 @@ int screen_archive_open(const char *root, const struct screen_recording *item, u
     if (0 <= day_fd) { /* 目录可能在界面刷新前被移走。 */
         clip_fd = openat(day_fd, item->name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC); /* 仅使用已保存片段所在目录。 */
         if (0 <= clip_fd) { /* 片段依旧存在时打开当前 WAV。 */
-            wav_fd = archive_open_wav(clip_fd, item->recovered, bytes); /* 使用列表选中的同一个已发布文件类型。 */
+            wav_fd = screen_archive_wav_in(clip_fd, item->recovered, bytes); /* 使用列表选中的同一个已发布文件类型。 */
             error = errno; /* 关闭目录不能覆盖打开失败的原因。 */
             close(clip_fd); /* 已打开的 WAV 不再依赖该目录句柄。 */
             errno = error; /* 交给调用方显示实际错误。 */

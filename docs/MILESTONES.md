@@ -13,6 +13,7 @@
 | M5 | `versions/v0.5.0-m5` | BLE 双端登记、1000 包静音实测、准备取消、WAV 完整性保护 |
 | M6 | `versions/v0.6.0-m6` | 中文 B3/B6 开放集板测、单人提取及静音和多人质量拒绝 |
 | M7 | `versions/v0.7.0-m7` | 录后持久队列、逐句对话和按时间回听；听感待现场验收 |
+| M8 | `versions/v0.8.0-m8` | B6 声纹投影、SenseVoice 编码末层与 CTC 真机执行、自动队列、长 WAV 分窗和触屏回听 |
 
 M1 在 Orange Pi Zero 3W 上运行 `make check`，并使用 AddressSanitizer 和 UndefinedBehaviorSanitizer 再跑一次。测试使用隔离的 BlueZ 服务和合成音频。真实配对、实际 MTU、短录和长录留到统一验收。
 

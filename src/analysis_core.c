@@ -1,4 +1,5 @@
 #include "analysis_core.h" /* 本模块只处理 WAV、时间段、标签和结果格式。 */
+#include "wav_layout.h" /* 保存原始数据位置以支持长录音分窗。 */
 
 #include <errno.h> /* 向命令行返回格式错误或资源错误。 */
 #include <stdlib.h> /* 管理线性音频缓冲区。 */
@@ -16,61 +17,26 @@ static uint32_t little_endian(const unsigned char *bytes, int count)
 
 int analysis_read_wav(FILE *input, float **audio, int32_t *count)
 {
-    unsigned char header[16]; /* RIFF 主头和 PCM 格式头均不超过 16 字节。 */
-    unsigned char samples[4096]; /* 分块读取 PCM，避免再分配一份完整音频。 */
-    uint32_t length, used, remaining, i; /* 记录块长度和当前读到的字节数。 */
-    uint64_t container_end, next; /* 块边界计算采用宽整数避免溢出。 */
-    long file_length, start, data_start = 0; /* 文件位置由 ftell 提供。 */
-    uint32_t data_length = 0; /* data 块长度为零时拒绝生成空录音。 */
-    int format_seen = 0; /* 只接受一个 PCM fmt 块。 */
-    float *buffer = NULL; /* 错误路径由本函数释放，成功后移交调用者。 */
-
-    *audio = NULL; /* 失败时不给调用者留下未定义的音频地址。 */
-    *count = 0; /* 仅成功读取完整 PCM 后写入样本数。 */
-    if (0 != fseek(input, 0, SEEK_END) || 0 > (file_length = ftell(input)) ||
-        0 != fseek(input, 0, SEEK_SET)) /* 取得现有文件长度来验证 RIFF 各块。 */
-        return -1; /* 保留文件系统返回的错误原因。 */
-    if ((uint64_t)file_length > 2u * ANALYSIS_RATE * ANALYSIS_MAX_SECONDS + 1024u * 1024u) { /* 留一兆字节给头和附加块，限制异常容器的扫描开销。 */
-        errno = EFBIG; /* 输入超过允许的文件范围。 */
-        return -1; /* 不在大文件上逐块扫描。 */
-    }
-    if (12 != fread(header, 1, 12, input) || memcmp(header, "RIFF", 4) ||
-        memcmp(header + 8, "WAVE", 4)) /* 主头必须声明标准小端 RIFF/WAVE。 */
-        goto malformed; /* 截断或其他容器不能交给模型。 */
-    container_end = (uint64_t)little_endian(header + 4, 4) + 8; /* RIFF 长度字段不包含最初八字节。 */
-    if (container_end != (uint64_t)file_length) /* 声明长度与磁盘长度必须一致。 */
-        goto malformed; /* 避免处理未写完或有尾部垃圾的录音。 */
-
-    while (0 <= (start = ftell(input)) && (uint64_t)start < container_end) { /* 循环处理所有 RIFF 子块。 */
-        if (container_end - (uint64_t)start < 8 || 8 != fread(header, 1, 8, input)) /* 每个块至少有名称和长度。 */
-            goto malformed; /* 文件尾部不能剩下半个块头。 */
-        length = little_endian(header + 4, 4); /* 读取子块的原始有效字节数。 */
-        next = (uint64_t)start + 8 + length + (length & 1u); /* RIFF 奇数字节块后有一字节对齐填充。 */
-        if (next > container_end) /* 块边界不得越过已验证的文件末尾。 */
-            goto malformed; /* 拒绝有损或恶意构造的长度。 */
-        if (!memcmp(header, "fmt ", 4)) { /* 检查模型所需的 PCM 格式。 */
-            if (format_seen || length < sizeof(header) || sizeof(header) != fread(header, 1, sizeof(header), input) ||
-                1 != little_endian(header, 2) || 1 != little_endian(header + 2, 2) ||
-                ANALYSIS_RATE != little_endian(header + 4, 4) || 2 * ANALYSIS_RATE != little_endian(header + 8, 4) ||
-                2 != little_endian(header + 12, 2) || 16 != little_endian(header + 14, 2)) /* 核对 PCM、单声道、采样率和帧宽。 */
-                goto malformed; /* 其他格式由用户先转成项目标准 WAV。 */
-            format_seen = 1; /* 记住格式已核对，防止重复 fmt。 */
-        } else if (!memcmp(header, "data", 4)) { /* 记录 PCM 位置，等读取完块结构再加载。 */
-            if (data_start || !length || (length & 1u)) /* PCM16 必须是完整的两字节样本。 */
-                goto malformed; /* 空、重复或奇数字节的 data 块视为错误。 */
-            data_start = start + 8; /* 保存 PCM 数据开始的位置。 */
-            data_length = length; /* 记录数据块大小以检查内存边界。 */
-        }
-        if (0 != fseek(input, (long)next, SEEK_SET)) /* 跳过扩展字段、填充或未知的元数据块。 */
-            return -1; /* 下个块位置无法定位时停止读取。 */
-    }
-    if (0 > start) /* 在文件位置查询出错时保留 errno。 */
-        return -1; /* 未完成整个文件的结构检查。 */
-    if (!format_seen || !data_start) /* 两个必需块都必须出现。 */
-        goto malformed; /* 不能从只有头部的文件提取语音。 */
+    long data_start; /* 真实 PCM 偏移，兼容带有扩展块的 SD WAV。 */
+    uint32_t data_length; /* 完整数据区的字节数。 */
+    *audio=NULL; /* 出错时调用者不会得到无效缓冲。 */
+    *count=0; /* 样本数只有读取成功后才有效。 */
+    if (wav_layout(input,&data_start,&data_length)) return -1; /* 先核验整个已封存文件。 */
     if (data_length / 2 > ANALYSIS_RATE * ANALYSIS_MAX_SECONDS) { /* 在分配完整输入之前检查工作量。 */
         errno = EFBIG; /* 长录音需要先按更短的项目片段处理。 */
         return -1; /* 保留与 WAV 损坏不同的原因。 */
+    }
+    return analysis_read_window(input,data_start,data_length,audio,count); /* 原有短录音入口继续限制单次内存。 */
+}
+
+int analysis_read_window(FILE *input,long data_start,uint32_t data_length,float **audio,int32_t *count)
+{
+    unsigned char samples[4096]; /* 每次只读取一个小块样本。 */
+    uint32_t used,remaining,i; /* 本窗已读取和待转换的字节数。 */
+    float *buffer; /* 当前窗口拥有的浮点样本。 */
+    if (!data_length || (data_length&1u) || data_length>2u*ANALYSIS_RATE*ANALYSIS_MAX_SECONDS) { /* 每次保留同样的内存上限。 */
+        errno=EINVAL; /* 调用者传入了无效窗口。 */
+        return -1; /* 不分配越界内存。 */
     }
     if (0 != fseek(input, data_start, SEEK_SET)) /* 回到已确认的 PCM 数据块。 */
         return -1; /* 文件不可读时不继续分配。 */

@@ -23,6 +23,7 @@ struct analysis_turn {
     int speaker; /* 单次录音内的匿名说话人编号。 */
 };
 
+int analysis_read_window(FILE *file,long offset,uint32_t bytes,float **audio,int32_t *count); /* 仅读取已校验录音的一个有限窗口。 */
 int analysis_read_wav(FILE *input, float **audio, int32_t *count); /* 严格读取 WAV，成功时调用者释放音频。 */
 int analysis_append_spans(struct analysis_span *spans, size_t capacity, size_t *count,
                           int64_t begin, int64_t end, int32_t limit); /* 裁剪模型区间并按解码长度分段。 */

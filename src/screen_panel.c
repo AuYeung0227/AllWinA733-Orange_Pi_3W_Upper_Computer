@@ -29,7 +29,7 @@
 
 enum panel_action {
     PANEL_NONE, PANEL_PREV, PANEL_NEXT, PANEL_REFRESH, PANEL_PLAY_STOP, PANEL_LINK, PANEL_START, PANEL_STOP, PANEL_QUIT,
-    PANEL_ENROLL, PANEL_BACK, PANEL_SLOT1, PANEL_SLOT2, PANEL_SLOT3, PANEL_SLOT4, PANEL_PERSON_DOWN, PANEL_PERSON_UP, PANEL_REPLACE, PANEL_ENROLL_GO, /* 登记页动作。 */
+    PANEL_ENROLL, PANEL_BACK, PANEL_SLOT1, PANEL_SLOT2, PANEL_SLOT3, PANEL_SLOT4, PANEL_PERSON_DOWN, PANEL_PERSON_UP, PANEL_REPLACE, PANEL_ENROLL_GO, PANEL_ENROLL_LISTEN, /* 登记页动作。 */
     PANEL_PLAY_FIRST, PANEL_PLAY_LAST = PANEL_PLAY_FIRST + PANEL_PAGE - 1,
     PANEL_DETAIL_FIRST,PANEL_DETAIL_LAST=PANEL_DETAIL_FIRST+PANEL_PAGE-1 /* 每个列表条目可查看识别进度。 */
 }; /* 触摸和键盘使用同一组操作值。 */
@@ -244,6 +244,7 @@ static void draw_enrollment(struct screen_panel *p)
         panel_text(p,40,441,26,0xedf4f7,text); /* 显示设备采集进度。 */
     }
     enroll_button(p,40,510,195,"返回录音列表",0); /* 保留正在进行的任务。 */
+    enroll_button(p,260,510,240,p->playback.pid?"停止回听":"回听登记样本",0); /* 回听当前登记或已保存的槽位。 */
     enroll_button(p,526,510,236,e->pending||e->pid?"登记进行中":"开始 20 秒登记",1); /* 单次显式开始。 */
 }
 
@@ -305,7 +306,8 @@ static void panel_draw(struct screen_panel *panel)
         item = &panel->items[panel->first + i]; /* 从已排序的列表选择本行记录。 */
         y = PANEL_ROW_TOP + (int)i * PANEL_ROW_STEP; /* 相邻两项之间保留 10 像素间距。 */
         panel_rect(panel, 40, y, 944, PANEL_ROW_HEIGHT, 0x182630); /* 卡片同时是回放触摸区域。 */
-        snprintf(text, sizeof(text), "%.4s-%.2s-%.2s   %.2s:%.2s:%.2s   #%s", item->name, item->name + 4,
+        if (!strcmp(item->day,"SD")) snprintf(text,sizeof(text),"SD  %.43s",item->name); /* 直接显示眼镜中的原文件名。 */
+        else snprintf(text, sizeof(text), "%.4s-%.2s-%.2s   %.2s:%.2s:%.2s   #%s", item->name, item->name + 4,
                  item->name + 6, item->name + 9, item->name + 11, item->name + 13, item->name + 16); /* 拆分固定格式日期、时间和编号。 */
         panel_text(panel, 62, y + 39, 24, 0xedf4f7, text); /* 将录音的日期和时间放在左边。 */
         if (item->recovered) /* 恢复 WAV 只有可验证的连续前缀。 */
@@ -334,6 +336,7 @@ static enum panel_action panel_click(const struct screen_panel *panel,int x, int
         if (y>=205 && y<263 && x>=435 && x<535) return PANEL_PERSON_UP; /* 增大人物编号。 */
         if (y>=282 && y<340 && x>=40 && x<310) return PANEL_REPLACE; /* 明确切换覆盖许可。 */
         if (y>=510 && y<568 && x>=40 && x<235) return PANEL_BACK; /* 返回归档。 */
+        if (y>=510 && y<568 && x>=260 && x<500) return PANEL_ENROLL_LISTEN; /* 手动回听或停止。 */
         if (y>=510 && y<568 && x>=526 && x<762) return PANEL_ENROLL_GO; /* 开始同段登记。 */
         return PANEL_NONE; /* 忽略页面外触点。 */
     }
@@ -537,12 +540,25 @@ static void panel_apply(struct screen_panel *panel, enum panel_action action)
     case PANEL_REPLACE:
         if (!panel->enroll.pid && !panel->enroll.pending) panel->enroll.replace=!panel->enroll.replace; /* 只有明确选中才可覆盖。 */
         return; /* 等待操作者发起。 */
+    case PANEL_ENROLL_LISTEN: { /* 只在用户明确点击时开始本机播放。 */
+        if (panel->playback.pid) { /* 再点一次即可停止。 */
+            screen_playback_stop(&panel->playback); /* 不影响普通音频接收。 */
+            return; /* 等子进程回收。 */
+        }
+        if (panel->enroll.pid || panel->enroll.pending) return; /* 采集时不回放，避免串入登记片段。 */
+        uint32_t bytes=0; /* 获取正式样本的实际长度。 */
+        int fd=screen_enroll_wav(panel->root,panel->options.eye,panel->enroll.slot,panel->enroll.person,panel->enroll.request,&bytes); /* 核对人物与本次选择。 */
+        if (fd<0) snprintf(panel->enroll.status,sizeof(panel->enroll.status),"此选择还没有可回听的登记样本"); /* 明确空槽和未完成录音。 */
+        else if (screen_playback_fd(&panel->playback,fd,bytes,panel->options.device,0,0)) panel->playback.state=SCREEN_PLAYBACK_ERROR; /* 复用现有的声卡选择。 */
+        return; /* 后台更新播放状态。 */
+    }
     case PANEL_ENROLL_GO:
         if (!panel->enrollment_page || panel->enroll.pid || panel->enroll.pending) return; /* 防止连点。 */
         if (!panel->options.eye || !panel->options.capture) { /* 检查面板配置的眼镜及采集许可。 */
             snprintf(panel->enroll.status,sizeof(panel->enroll.status),"请先配置目标眼镜和采集许可"); /* 告知缺少的前提。 */
             return; /* 不建立连接。 */
         }
+        screen_playback_stop(&panel->playback); /* 登记启动前停止样本回放。 */
         panel->enroll.pending=1; /* 等普通收音释放通知。 */
         panel->enroll.reconnect=panel->receiver.pid>0; /* 登记后恢复原先连接。 */
         if (panel->receiver.pid>0) screen_receiver_disconnect(&panel->receiver); /* 先封存普通录音。 */

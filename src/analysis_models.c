@@ -1,5 +1,6 @@
 #include "analysis_models.h" /* 独立语音分析程序调用的本地模型接口。 */
 #include "dialogue.h" /* 将说话人边界与人物模板接到原始时间轴。 */
+#include "asr_hybrid.h" /* 可选 A733 CTC 加速后端。 */
 #include <stdlib.h> /* 回收对话分段数组。 */
 
 #include <errno.h> /* 区分取消、模型输出无效和文件写入失败。 */
@@ -195,7 +196,9 @@ static int write_transcript(FILE *out, const struct analysis_options *options, c
                             const volatile sig_atomic_t *interrupted)
 {
     SherpaOnnxOfflineRecognizerConfig config = {0}; /* 用可审查的参数构造离线识别器。 */
-    const SherpaOnnxOfflineRecognizer *recognizer; /* 当前唯一运行的重量级模型。 */
+    const SherpaOnnxOfflineRecognizer *recognizer=NULL; /* 完整 CPU 路线的离线识别器。 */
+    struct asr_hybrid *hybrid=NULL; /* 混合路线只加载前段 INT8 编码器和 CTC 硬件层。 */
+    const char *prefix=getenv("SMARTGLASS_ASR_PREFIX"),*head=getenv("SMARTGLASS_ASR_HEAD"); /* 成对配置两段模型。 */
     const struct analysis_span *span; /* 指向本条语音区间。 */
     int speaker, ret = -1; /* 保存匿名编号及写入结果。 */
     char label[32]; /* 保存 JSON 中的 speaker_N 或 unknown。 */
@@ -211,8 +214,10 @@ static int write_transcript(FILE *out, const struct analysis_options *options, c
     config.model_config.sense_voice.language = options->language; /* 支持 auto 或明确支持的语言。 */
     config.model_config.sense_voice.use_itn = 1; /* 输出模型支持的文字规整形式。 */
     config.decoding_method = "greedy_search"; /* 使用单路解码来控制资源。 */
-    recognizer = SherpaOnnxCreateOfflineRecognizer(&config); /* 说话人模型已释放后才分配识别器。 */
-    if (NULL == recognizer) { /* 模型文件不兼容或内存不足。 */
+    if (getenv("SMARTGLASS_ASR_ENCODER") && (!prefix || !head)) { errno=EINVAL; return -1; } /* 编码加速配置必须包含配套的 CPU 前缀和 CTC。 */
+    if (prefix || head) hybrid=asr_hybrid_open(prefix,head,options->tokens,options->language); /* 选择硬件时必须真正加载该后端。 */
+    else recognizer=SherpaOnnxCreateOfflineRecognizer(&config); /* 保留完整 CPU 参照。 */
+    if (!hybrid && !recognizer) { /* 配置或初始化失败不能报告成功。 */
         errno = EIO; /* 报告 SenseVoice 初始化失败。 */
         return -1; /* 结束任务。 */
     }
@@ -225,18 +230,20 @@ static int write_transcript(FILE *out, const struct analysis_options *options, c
         speaker=lines[i].speaker; /* −2 表示同一时刻检测到多个不同声源。 */
         const struct voice_identity *hit=speaker>=0?&ids[speaker]:NULL; /* 重叠不能归属到某个实名。 */
         if (speaker<0) snprintf(label,sizeof(label),"%s",speaker==-2?"overlap":"unknown"); /* 保留显式状态。 */
+        else if (options->window_number) snprintf(label,sizeof(label),"w%d_speaker_%d",options->window_number,speaker); /* 各窗匿名编号分开，人物编号保持一致。 */
         else snprintf(label,sizeof(label),"speaker_%d",speaker); /* 每段录音内仍可区分未登记声源。 */
         if (fprintf(out,"%s\n    {\"start_ms\": %d, \"end_ms\": %d, \"speaker\": \"%s\", \"overlap\": %s, \"person_id\": %d, \"display_name\": ",
-                    i?",":"",span->begin/16,(span->end+15)/16,label,speaker==-2?"true":"false",hit?hit->person:0)<0 ||
+                    (i || options->has_previous)?",":"",options->offset_ms+span->begin/16,options->offset_ms+(span->end+15)/16,label,speaker==-2?"true":"false",hit?hit->person:0)<0 ||
             analysis_json_string(out,hit?hit->name:"") || fputs(", \"text\": ",out)==EOF) goto out; /* 显示名需要 JSON 转义。 */
         if (span->end-span->begin<ANALYSIS_MIN_SAMPLES) { /* 极短边界不足以稳定转写。 */
             if (analysis_json_string(out,"")) goto out; /* 保留可回听的原时间段。 */
-        } else if (write_text(out,recognizer,audio,span)) goto out; /* 重叠时仅记录混合语音能听辨的文字。 */
+        } else if (hybrid ? asr_hybrid_text(hybrid,audio+span->begin,span->end-span->begin,out) : write_text(out,recognizer,audio,span)) goto out; /* 单句使用已选择的实际后端。 */
         if (fputc('}',out)==EOF) goto out; /* 写盘失败不可发布。 */
     }
     ret = 0; /* 每条可用的语音均写入临时结果。 */
 out:
-    SherpaOnnxDestroyOfflineRecognizer(recognizer); /* 每个任务结束必定释放识别会话。 */
+    if (recognizer) SherpaOnnxDestroyOfflineRecognizer(recognizer); /* 回收完整 CPU 识别器。 */
+    asr_hybrid_close(hybrid); /* 回收混合路线的硬件及 CPU 段。 */
     return ret; /* 不直接决定文件是否可发布。 */
 }
 

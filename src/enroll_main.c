@@ -60,6 +60,7 @@ static int finish(struct voice_store *s,sqlite3_int64 key,int dir,const uint8_t 
         puts("@ENROLL SPEECH_SHORT"); /* 面板提示单人重新说满二十秒。 */
     if (voice_enroll_receipt(s,key,enroll_word(snap+4),enroll_word(snap+8),result,saved,good)) /* 同时更新槽位和样本状态。 */
         return -1; /* 本机仍需恢复。 */
+    if (!saved && result<0 && unlinkat(dir,"audio.part",0) && errno!=ENOENT) perror("清理已拒绝的登记片段"); /* 终态落库后只清理这个请求的临时音频，保留包数回执。 */
     printf("登记请求 %lld，眼镜结果 %d，设备帧数 %u，本机样本 %s\n",(long long)key,result,
            enroll_word(snap+30),good?"完整，等待提取":"未启用"); /* 采集完成不能代替声纹提取成功。 */
     return good ? 0 : -1; /* 供面板区分完整样本和重录。 */

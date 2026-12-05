@@ -1,5 +1,7 @@
 # 部署与更新指南
 
+当前 M8 版可直接从 `main` 更新。首次搭建请先按本文安装接收和图形界面，再按[语音后台运行说明](docs/VOICE_HUB_RUN.md)安装模型，最后按[A733 混合推理部署](docs/A733_VOICE_NPU.md)启用 NPU。每阶段的固定分支见[版本表](docs/MILESTONES.md)。
+
 目标：Orange Pi Zero 3W，Armbian / Ubuntu / Debian，板端编译 C。
 
 **以下命令在 MobaXterm 连接板子后的 SSH 终端执行。** M1 不需要屏幕；真实收音时需要眼镜开机并能被蓝牙发现。
