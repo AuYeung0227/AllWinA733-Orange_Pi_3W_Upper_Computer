@@ -1,6 +1,6 @@
 #include "asr_hybrid.h" /* 录后中文识别的板端混合推理。 */
 #include "asr_features.h" /* 使用与所选 SenseVoice 权重相同的前处理。 */
-#include "voice_npu.h" /* 最后一个真实 CTC 投影由硬件执行。 */
+#include "voice_npu.h" /* 调用已选择的 NPU 编码块或 NPU 词表投影。 */
 #include "analysis_core.h" /* 复用 JSON 转义实现。 */
 #include <onnxruntime_c_api.h> /* INT8 编码器调用本机 ORT。 */
 #include <math.h> /* 校验得分与归一化参数。 */
@@ -11,6 +11,7 @@ struct asr_hybrid {
     const OrtApi *api; /* ORT 的公共 C 接口。 */
     OrtEnv *env; /* CPU 编码器运行环境。 */
     OrtSession *session; /* 已移除 CTC 投影的 INT8 图。 */
+    OrtSession *cpu_ctc; /* 可选的整句 INT8 词表层，输出每个时间步的词号。 */
     OrtMemoryInfo *memory; /* 输入张量位于主存。 */
     struct voice_npu *npu; /* FP16 CTC 层运行在真实设备。 */
     struct voice_npu *encoder; /* 可选的最后一个编码块，两层训练矩阵及 ReLU 在 A733 上执行。 */
@@ -73,6 +74,7 @@ void asr_hybrid_close(struct asr_hybrid *s)
     asr_features_close(s->features); /* 释放 FFT 计划。 */
     for (int i=0;i<CTC_VOCAB;i++) free(s->tokens[i]); /* 释放已读取的所有词。 */
     if (s->memory) s->api->ReleaseMemoryInfo(s->memory); /* 回收输入张量区域描述。 */
+    if (s->cpu_ctc) s->api->ReleaseSession(s->cpu_ctc); /* 回收已加载的 CPU 词表权重。 */
     if (s->session) s->api->ReleaseSession(s->session); /* 释放 CPU 编码器权重。 */
     if (s->env) s->api->ReleaseEnv(s->env); /* 最后释放 ORT 环境。 */
     free(s); /* 回收模型结构。 */
@@ -85,9 +87,10 @@ struct asr_hybrid *asr_hybrid_open(const char *prefix,const char *head,const cha
     OrtAllocator *alloc=NULL; /* 由运行库持有。 */
     float lang=0,itn=0; /* 先读取元数据再转换成离散下标。 */
     char langkey[32]; /* 获取所选语言的对应模型标签。 */
+    const char *cpu_head = getenv("SMARTGLASS_ASR_CPU_CTC"); /* 与逐帧 NPU 词表二选一。 */
     if (!s) return NULL; /* 内存不足。 */
     s->api=OrtGetApiBase()->GetApi(ORT_API_VERSION); /* 核验编译时接口版本。 */
-    if (!s->api || !prefix || !head || !tokens || !language || snprintf(langkey,sizeof(langkey),"lang_%s",language)>=(int)sizeof(langkey)) goto fail; /* 配置要完整。 */
+    if (!s->api || !prefix || (!!head == !!cpu_head) || !tokens || !language || snprintf(langkey,sizeof(langkey),"lang_%s",language)>=(int)sizeof(langkey)) goto fail; /* 明确选择一个词表后端。 */
     if (check(s->api,s->api->CreateEnv(ORT_LOGGING_LEVEL_WARNING,"sensevoice", &s->env)) ||
         check(s->api,s->api->CreateSessionOptions(&opt)) || check(s->api,s->api->SetIntraOpNumThreads(opt,1)) ||
         check(s->api,s->api->SetInterOpNumThreads(opt,1)) || check(s->api,s->api->DisableCpuMemArena(opt)) ||
@@ -107,8 +110,13 @@ struct asr_hybrid *asr_hybrid_open(const char *prefix,const char *head,const cha
         if (!s->encoder) goto fail; /* 不使用错误编码结果。 */
     }
     s->features=asr_features_open(); /* 创建单句特征前处理。 */
-    s->npu=voice_npu_open(head,512,CTC_VOCAB); /* 加载训练得到的 512 到词表的真实投影。 */
-    if (!s->features || !s->npu) goto fail; /* 不把硬件失败隐藏为 CPU 推理。 */
+    if (!s->features) goto fail; /* 两条路径都依赖同一前处理。 */
+    if (cpu_head) { /* 复用单线程设置，按整句运行原模型的量化词表。 */
+        if (check(s->api, s->api->CreateSession(s->env, cpu_head, opt, &s->cpu_ctc))) goto fail; /* 权重缺失时报告加载失败。 */
+    } else { /* 保留原逐帧 NPU 路径用于对照和旧部署。 */
+        s->npu = voice_npu_open(head, 512, CTC_VOCAB); /* 加载训练投影。 */
+        if (!s->npu) goto fail; /* 不隐藏指定的硬件错误。 */
+    }
     s->api->ReleaseModelMetadata(meta); /* 元数据已复制。 */
     s->api->ReleaseSessionOptions(opt); /* 配置已被会话读取。 */
     return s; /* 混合后端就绪。 */
@@ -129,26 +137,85 @@ static void normalize(const float input[512],const float gain[512],const float b
     for (int i=0;i<512;i++) output[i]=(float)((input[i]-mean)*inv)*gain[i]+bias[i]; /* 还原训练得到的缩放与偏置。 */
 }
 
+static int cpu_ctc_ids(struct asr_hybrid *s, const float *features, size_t frames, int *ids)
+{
+    const char *input_name = "features", *output_name = "ids"; /* 对应开发机导出的词表图。 */
+    int64_t shape[] = {1, (int64_t)frames, 512}, dims[2]; /* 一句话有可变数量的 512 维时间步。 */
+    OrtValue *input = NULL, *output = NULL; /* 输入借用已有内存，输出由 ORT 管理。 */
+    OrtTensorTypeAndShapeInfo *info = NULL; /* 从实际输出核对类型和形状。 */
+    ONNXTensorElementDataType type; /* 只允许 ArgMax 导出的 int64 词号。 */
+    size_t rank = 0; /* 输出预期有批次及时间两个维度。 */
+    int64_t *tokens = NULL; /* 只在输出张量生存期内读取。 */
+    int rc = -1; /* 验证所有词号之后才返回成功。 */
+    if (check(s->api, s->api->CreateTensorWithDataAsOrtValue(s->memory, (void *)features,
+            frames * 512 * sizeof(float), shape, 3, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &input)) ||
+        check(s->api, s->api->Run(s->cpu_ctc, NULL, &input_name, (const OrtValue *const *)&input,
+            1, &output_name, 1, &output))) goto done; /* 整句只提交一次，保持量化时取值范围与原模型一致。 */
+    if (check(s->api, s->api->GetTensorTypeAndShape(output, &info)) ||
+        check(s->api, s->api->GetTensorElementType(info, &type)) || type != ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64 ||
+        check(s->api, s->api->GetDimensionsCount(info, &rank)) || rank != 2 ||
+        check(s->api, s->api->GetDimensions(info, dims, 2)) || dims[0] != 1 || dims[1] != (int64_t)frames ||
+        check(s->api, s->api->GetTensorMutableData(output, (void **)&tokens))) goto done; /* 错误的头部不能被当作词号数组。 */
+    for (size_t i = 0; i < frames; i++) { /* 每个编码时间步只取一个词号。 */
+        if (tokens[i] < 0 || tokens[i] >= CTC_VOCAB) goto done; /* 在访问本地词表前检查边界。 */
+        ids[i] = (int)tokens[i]; /* 留给两条后端共用的 CTC 去重过程。 */
+    }
+    rc = 0; /* 全部时间步均已验证。 */
+done:
+    if (info) s->api->ReleaseTensorTypeAndShapeInfo(info); /* 回收形状信息。 */
+    if (output) s->api->ReleaseValue(output); /* 回收 ORT 返回的词号张量。 */
+    if (input) s->api->ReleaseValue(input); /* 只释放包装，特征仍由调用者持有。 */
+    return rc; /* 转写失败时上层不发布部分结果。 */
+}
+
+static int predict_ids(struct asr_hybrid *s, const float *hidden, size_t frames, int *ids)
+{
+    float *encoded = NULL, *scores = NULL; /* 按后端只分配整句小特征或单帧词表。 */
+    int rc = -1; /* 成功跑完当前句子才发布词号。 */
+    if (s->cpu_ctc && !s->encoder) /* CPU 前缀已做完最后的编码和归一化。 */
+        return cpu_ctc_ids(s, hidden, frames, ids); /* 直接借用整句输出，无需复制。 */
+    if (s->cpu_ctc) { /* NPU 编码、CPU 词表时，保留一份整句编码。 */
+        encoded = malloc(frames * 512 * sizeof(*encoded)); /* 每步只存 512 个特征。 */
+        if (!encoded) goto done; /* 不向空工作区写入。 */
+    } else { /* 逐帧 NPU 词表沿用原来的调用顺序。 */
+        scores = malloc(CTC_VOCAB * sizeof(*scores)); /* 整句复用一个词表缓冲。 */
+        if (!scores) goto done; /* 没有输出内存时停止。 */
+    }
+    for (size_t frame = 0; frame < frames; frame++) { /* 保持原始时间顺序。 */
+        const float *input = hidden + frame * 512; /* 当前步由 CPU 前缀生成。 */
+        float norm[512], feed[512], joined[512]; /* 仅在使用最后编码块时填入。 */
+        if (s->encoder) { /* 残差与两次归一化沿用原模型参数。 */
+            float *last = encoded ? encoded + frame * 512 : norm; /* CPU 词表需要整句，NPU 词表只需要当前帧。 */
+            normalize(input, s->ffn_gain, s->ffn_bias, norm); /* 前馈计算前先归一化。 */
+            if (voice_npu_run(s->encoder, norm, feed)) goto done; /* 取得当前帧的两层前馈结果。 */
+            for (int i = 0; i < 512; i++) joined[i] = input[i] + feed[i]; /* 加回该帧残差。 */
+            normalize(joined, s->end_gain, s->end_bias, last); /* 生成送入 CTC 的最终特征。 */
+            input = last; /* 下面只读取新的特征。 */
+        }
+        if (scores) { /* 选择逐帧硬件词表时立即取结果。 */
+            if (voice_npu_run(s->npu, input, scores)) goto done; /* 等待当前时间步的硬件分数。 */
+            int best = 0; /* 平分时选序号较小的项，与 ArgMax 默认规则一致。 */
+            for (int i = 1; i < CTC_VOCAB; i++) if (scores[i] > scores[best]) best = i; /* 保持贪心解码。 */
+            ids[frame] = best; /* 后续统一过滤空白和重复项。 */
+        }
+    }
+    rc = encoded ? cpu_ctc_ids(s, encoded, frames, ids) : 0; /* 凑齐整句后才提交 CPU 词表。 */
+done:
+    free(scores); /* 回收单帧硬件结果。 */
+    free(encoded); /* 回收本句可选的归一化特征。 */
+    return rc; /* 报告选择的后端是否完整执行。 */
+}
+
 static int decode(struct asr_hybrid *s,const float *hidden,size_t frames,FILE *out)
 {
-    float *scores=malloc(CTC_VOCAB*sizeof(float)); /* 重用一帧词表分数，避免整句巨大输出。 */
+    if (!frames || frames > SIZE_MAX / (512 * sizeof(float))) return -1; /* 拒绝无效长度或分配字节数溢出。 */
+    int *ids = malloc(frames * sizeof(*ids)); /* 保存每个时间步的一个最佳词号。 */
     size_t used=0,cap=256; /* UTF-8 最终正文按需增长。 */
     char *text=calloc(cap,1); /* 空语音也可以输出合法空字符串。 */
     int previous=-1,ret=-1; /* CTC 重复折叠与实际执行结果。 */
-    if (!scores || !text) goto done; /* 无法装下这一帧。 */
-    for (size_t frame=0;frame<frames;frame++) { /* 每个真实编码时间步实际送入 A733。 */
-        const float *frame_input=hidden+512*frame; /* 时间步的 CPU 前缀输出。 */
-        float normalized[512],feed[512],joined[512]; /* 固定大小的单帧工作区。 */
-        if (s->encoder) { /* 仅较早切分的前缀需要最后一个编码块。 */
-            normalize(frame_input,s->ffn_gain,s->ffn_bias,normalized); /* 前馈网络使用 pre-norm。 */
-            if (voice_npu_run(s->encoder,normalized,feed)) goto done; /* 两个编码层和中间激活实际运行于 NPU。 */
-            for (int i=0;i<512;i++) joined[i]=frame_input[i]+feed[i]; /* 恢复残差连接。 */
-            normalize(joined,s->end_gain,s->end_bias,normalized); /* 编码器最终层归一化。 */
-            frame_input=normalized; /* 把当前编码结果传给 CTC。 */
-        }
-        if (voice_npu_run(s->npu,frame_input,scores)) goto done; /* 输出层实际返回词表分数。 */
-        int best=0; /* 确定该帧分数最高的词。 */
-        for (int i=1;i<CTC_VOCAB;i++) if (scores[i]>scores[best]) best=i; /* 贪心解码与 CPU 参照相同。 */
+    if (!ids || !text || predict_ids(s, hidden, frames, ids)) goto done; /* 取得整句的完整词号序列。 */
+    for (size_t frame=0;frame<frames;frame++) { /* 两种词表后端共用空白、重复和特殊词处理。 */
+        int best = ids[frame]; /* 已在词表范围内的时间步输出。 */
         int repeat=best==previous; /* 先保存重复关系。 */
         previous=best; /* 空白也会结束连续的相同词。 */
         if (repeat || best==0) continue; /* 折叠重复并略过 blank。 */
@@ -171,7 +238,7 @@ static int decode(struct asr_hybrid *s,const float *hidden,size_t frames,FILE *o
     ret=analysis_json_string(out,text); /* 复用 JSON 特殊字符处理。 */
 done:
     free(text); /* 段结束后归还正文。 */
-    free(scores); /* 释放单帧 logits。 */
+    free(ids); /* 回收本句词号。 */
     return ret; /* 只有完整执行才成功。 */
 }
 int asr_hybrid_text(struct asr_hybrid *s,const float *audio,int samples,FILE *out)
