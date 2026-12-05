@@ -2,7 +2,16 @@
 
 面向 **Orange Pi Zero 3W / Allwinner A733** 的智能眼镜 **Linux 用户态 C 上位机**。
 
-> 当前软件版本：**0.1.0-m1**。已实现 BLE 扫描、指定眼镜连接、基本控制、接收 Opus、自动分目录保存和生成 WAV。x64/ARM64 自动测试通过；**真实眼镜的 MTU、10 分钟收音与无线稳定性仍待板测**，屏幕 UI 尚未实现。
+> `main` 分支软件版本：**0.1.0-m1**。已实现 BLE 扫描、指定眼镜连接、基本控制、接收 Opus、自动分目录保存和生成 WAV。x64/ARM64 自动测试通过；**真实眼镜的 MTU、10 分钟收音与无线稳定性仍待板测**，屏幕 UI 尚未实现。
+
+## 语音中枢文档
+
+M4 实屏联调版和后续 M5–M8 文档维护在 `codex/milestone-builds`。可按以下入口核对当前设计。
+
+- [需求规格与 12 项判定方法](https://github.com/AuYeung0227/AllWinA733-Orange_Pi_3W_Upper_Computer/blob/codex/milestone-builds/docs/VOICE_HUB_REQUIREMENTS.md)
+- [技术设计、模型调研与全志工具链验证](https://github.com/AuYeung0227/AllWinA733-Orange_Pi_3W_Upper_Computer/blob/codex/milestone-builds/docs/VOICE_HUB_TECHNICAL.md)
+- [开发路线与板上验收表](https://github.com/AuYeung0227/AllWinA733-Orange_Pi_3W_Upper_Computer/blob/codex/milestone-builds/docs/VOICE_HUB_ROADMAP.md)
+- [给眼镜固件开发者的 BLE 登记交接](https://github.com/AuYeung0227/AllWinA733-Orange_Pi_3W_Upper_Computer/blob/codex/milestone-builds/docs/BLE_ENROLLMENT_HANDOFF.md)
 
 ## 部署与开始
 
