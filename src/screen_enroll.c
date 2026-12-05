@@ -23,6 +23,7 @@ int screen_enroll_launch(struct screen_enroll *e,const char *root,const char *ey
     if (n<0 || n>=(ssize_t)sizeof(program)-1 || !eye || e->pid>0) /* 不启动重复请求。 */
         return -1; /* 保持原面板运行。 */
     e->speech_short=0; /* 新会话清除上次重录提示。 */
+    e->request=0; /* 点击开始即清空上次登记号。 */
     program[n]='\0'; /* 读链接的结果没有终止符。 */
     slash=strrchr(program,'/'); /* 定位同级程序。 */
     if (!slash || (size_t)(slash-program)+sizeof("/smartglass_enroll")>sizeof(program)) /* 核验替换路径空间。 */
@@ -71,6 +72,8 @@ int screen_enroll_update(struct screen_enroll *e)
                     e->start_ms=screen_mono_ms(); /* 使用单调时间。 */
                     changed=1; /* 页面立即显示采集状态。 */
                 }
+                if (!strncmp(e->line,"@ENROLL SESSION ",16)) /* 仅从本进程管理的管道接收会话号。 */
+                    (void)sscanf(e->line+16,"%lld",&e->request); /* 用数据库实际编号查询提取结果。 */
                 if (!strcmp(e->line,"@ENROLL SPEECH_SHORT")) /* 设备给出有效语音不足的真实回执。 */
                     e->speech_short=1; /* 退出时保留重录原因。 */
                 e->used=0; /* 接收下一行。 */

@@ -6,7 +6,7 @@ PKG_CONFIG ?= pkg-config
 BUILD_DIR ?= build
 TARGET := $(BUILD_DIR)/smartglass_upper
 SCREEN_TARGET := $(BUILD_DIR)/smartglass_screen
-SCREEN_OBJECTS := $(addprefix $(BUILD_DIR)/,screen_main.o screen_fb.o screen_drm.o screen_panel.o screen_archive.o screen_touch.o screen_receiver.o screen_playback.o screen_enroll.o)
+SCREEN_OBJECTS := $(addprefix $(BUILD_DIR)/,screen_main.o screen_fb.o screen_drm.o screen_panel.o screen_archive.o screen_touch.o screen_receiver.o screen_playback.o screen_enroll.o screen_dialogue.o)
 SOURCES := src/main.c src/env_check.c src/protocol.c src/recording.c src/ble.c src/archive.c
 OBJECTS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
 CORE_OBJECTS := $(BUILD_DIR)/protocol.o $(BUILD_DIR)/recording.o $(BUILD_DIR)/archive.o
@@ -29,6 +29,7 @@ LDLIBS += $(shell $(PKG_CONFIG) --libs $(PACKAGES)) -pthread
 ENROLL_TARGET := $(BUILD_DIR)/smartglass_enroll
 ENROLL_OBJECTS := $(BUILD_DIR)/enroll_main.o $(BUILD_DIR)/enroll_capture.o $(BUILD_DIR)/voice_store.o
 SQLITE_LIBS ?= -lsqlite3
+JSON_LIBS ?= -ljson-c
 
 all: $(TARGET) $(ENROLL_TARGET)
 
@@ -57,7 +58,7 @@ $(BUILD_DIR)/screen_panel.o: CPPFLAGS += $(FT_CPPFLAGS)
 $(BUILD_DIR)/screen_playback.o: CPPFLAGS += $(ALSA_CPPFLAGS)
 
 $(SCREEN_TARGET): $(SCREEN_OBJECTS)
-	$(CC) $(LDFLAGS) $(SCREEN_OBJECTS) $(DRM_LDLIBS) $(FT_LDLIBS) $(ALSA_LDLIBS) -lutil -o "$@"
+	$(CC) $(LDFLAGS) $(SCREEN_OBJECTS) $(DRM_LDLIBS) $(FT_LDLIBS) $(ALSA_LDLIBS) $(SQLITE_LIBS) $(JSON_LIBS) -lutil -o "$@"
 
 $(BUILD_DIR):
 	mkdir -p "$@"

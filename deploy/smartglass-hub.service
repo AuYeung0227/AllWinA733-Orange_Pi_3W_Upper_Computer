@@ -1,0 +1,15 @@
+[Unit]
+Description=Smart Glass offline voice analysis
+After=local-fs.target
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/smartglass/hub.env
+ExecStart=%h/.local/lib/smartglass/smartglass_hub watch ${RECORD_DIR} ${ASR_DIR} ${SPEAKER_DIR} ${VOICE_MODEL}
+Restart=on-failure
+RestartSec=10
+Nice=5
+UMask=0077
+
+[Install]
+WantedBy=default.target

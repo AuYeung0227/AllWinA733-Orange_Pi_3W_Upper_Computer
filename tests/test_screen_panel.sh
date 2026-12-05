@@ -80,6 +80,12 @@ pcm.test_stereo {
     file "$work/stereo-%r-%c.raw"
     format raw
 }
+pcm.test_interval {
+    type file
+    slave.pcm "null"
+    file "$work/interval.raw"
+    format raw
+}
 pcm.test_mono {
     type file
     slave.pcm { type multi slaves.a { pcm "null" channels 1 } bindings.0 { slave a channel 0 } }
@@ -95,6 +101,8 @@ ALSA_CONFIG_PATH="$work/alsa.conf" "$playback_test" "$root"
     dd if=/dev/zero bs=3832 count=1 2>/dev/null | tr '\000' '\001'
 } > "$work/expected.raw"
 cmp "$work/expected.raw" "$work/stereo-48000-2.raw"
+# 从 20 至 35 ms 的输出应全为第二帧的电平，总长为 15 × 48 × 4 字节。
+dd if=/dev/zero bs=2880 count=1 2>/dev/null | tr '\000' '\001' | cmp - "$work/interval.raw"
 dd if="$fixture" bs=1 skip=44 2>/dev/null | cmp - "$work/mono-16000-1.raw"
 
 printf 'PASS: panel preview, complete WAV selection, empty state and no overwrite\n'

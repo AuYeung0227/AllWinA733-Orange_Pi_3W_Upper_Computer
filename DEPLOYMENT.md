@@ -120,7 +120,7 @@ git clone 是首次下载；git pull 只更新源码；make 编译；make check 
 显示工具单独构建。先接好 HDMI 和触摸屏的 USB 数据线，再运行查询命令。
 
 ```bash
-sudo apt install -y libdrm-dev libfreetype-dev libasound2-dev fonts-wqy-zenhei
+sudo apt install -y libdrm-dev libfreetype-dev libasound2-dev fonts-wqy-zenhei libjson-c-dev
 make all screen
 make check-screen
 ./build/smartglass_screen --check --drm=/dev/dri/card0

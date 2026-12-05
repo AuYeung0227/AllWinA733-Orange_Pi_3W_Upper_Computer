@@ -2,6 +2,7 @@
 #include <locale.h> /* 使用 UTF-8 解释界面文本。 */
 #include <limits.h> /* 限制人物编号。 */
 #include "screen_enroll.h" /* 后台登记独占蓝牙通知。 */
+#include "screen_dialogue.h" /* 对话详情、后台状态和逐句回听。 */
 #include <poll.h> /* 同时等候触摸与终端输入。 */
 #include <stdio.h> /* 为预览文件写入行数据，并格式化时长。 */
 #include <stdlib.h> /* 分配以及释放固定大小的界面缓冲。 */
@@ -29,7 +30,8 @@
 enum panel_action {
     PANEL_NONE, PANEL_PREV, PANEL_NEXT, PANEL_REFRESH, PANEL_PLAY_STOP, PANEL_LINK, PANEL_START, PANEL_STOP, PANEL_QUIT,
     PANEL_ENROLL, PANEL_BACK, PANEL_SLOT1, PANEL_SLOT2, PANEL_SLOT3, PANEL_SLOT4, PANEL_PERSON_DOWN, PANEL_PERSON_UP, PANEL_REPLACE, PANEL_ENROLL_GO, /* 登记页动作。 */
-    PANEL_PLAY_FIRST, PANEL_PLAY_LAST = PANEL_PLAY_FIRST + PANEL_PAGE - 1
+    PANEL_PLAY_FIRST, PANEL_PLAY_LAST = PANEL_PLAY_FIRST + PANEL_PAGE - 1,
+    PANEL_DETAIL_FIRST,PANEL_DETAIL_LAST=PANEL_DETAIL_FIRST+PANEL_PAGE-1 /* 每个列表条目可查看识别进度。 */
 }; /* 触摸和键盘使用同一组操作值。 */
 
 struct panel_button {
@@ -57,6 +59,10 @@ struct screen_panel {
     struct screen_playback playback; /* 按用户选中的 WAV 单独播放。 */
     struct screen_enroll enroll; /* 后台任务、槽位及人物选择。 */
     int enrollment_page,draw_second; /* 登记页面和倒计时刷新。 */
+    struct screen_dialogue dialogue; /* 只保存当前录音的文字和时间。 */
+    struct screen_recording selected; /* 索引刷新不改变已打开的录音。 */
+    int detail_page; /* 打开对话详情时单独处理触摸。 */
+    int64_t last_check; /* 限制查询后台状态的频率。 */
     struct screen_panel_options options; /* 只转发用户传入的眼镜和许可。 */
     const char *root; /* 引用 main 的录音目录参数。 */
     struct screen_recording items[PANEL_CAPACITY]; /* 记录最新的已完成录音。 */
@@ -140,6 +146,14 @@ static void panel_text(struct screen_panel *panel, int x, int baseline, unsigned
 
 static int panel_enabled(const struct screen_panel *panel, enum panel_action action)
 {
+    if (panel->detail_page) { /* 详情翻页与播放独立于录音列表。 */
+        if (action==PANEL_PREV) return panel->dialogue.first>0; /* 第一页不再后退。 */
+        if (action==PANEL_NEXT) return panel->dialogue.first+PANEL_PAGE<panel->dialogue.count; /* 最后一页不越界。 */
+        if (action>=PANEL_PLAY_FIRST && action<=PANEL_PLAY_LAST) return !panel->playback.pid && panel->dialogue.first+(size_t)(action-PANEL_PLAY_FIRST)<panel->dialogue.count; /* 只允许可见句。 */
+        if (action==PANEL_START) return !panel->playback.pid; /* 该页的开始键播放整段。 */
+        return action==PANEL_BACK || action==PANEL_PLAY_STOP || action==PANEL_REFRESH; /* 阻止快捷键在后台触发录音。 */
+    }
+    if (action>=PANEL_DETAIL_FIRST && action<=PANEL_DETAIL_LAST) return panel->first+(size_t)(action-PANEL_DETAIL_FIRST)<panel->count; /* 只打开存在的条目。 */
     if (PANEL_PREV == action) /* 第一页前面没有更近的录音。 */
         return 0 < panel->first; /* 页面按钮只在可翻页时可用。 */
     if (PANEL_NEXT == action) /* 检查下一页是否还有数据。 */
@@ -233,6 +247,27 @@ static void draw_enrollment(struct screen_panel *p)
     enroll_button(p,526,510,236,e->pending||e->pid?"登记进行中":"开始 20 秒登记",1); /* 单次显式开始。 */
 }
 
+static void draw_dialogue(struct screen_panel *p)
+{
+    char label[180]; /* 格式化本页时间和人物。 */
+    panel_rect(p,0,0,PANEL_WIDTH,PANEL_HEIGHT,0x101820); /* 清除之前的列表。 */
+    panel_text(p,40,60,32,0xedf4f7,"对话记录"); /* 显示当前功能。 */
+    panel_text(p,42,103,20,0x93ecda,p->dialogue.status); /* 显示识别进度或操作方式。 */
+    for (size_t k=0;k<PANEL_PAGE && p->dialogue.first+k<p->dialogue.count;k++) { /* 每页五个可触摸的文字区间。 */
+        const struct screen_line *r=&p->dialogue.rows[p->dialogue.first+k]; /* 当前显示的句子。 */
+        int y=PANEL_ROW_TOP+(int)k*PANEL_ROW_STEP; /* 与触摸区域统一。 */
+        panel_rect(p,40,y,944,PANEL_ROW_HEIGHT,0x182630); /* 一句一个回听区域。 */
+        snprintf(label,sizeof(label),"%02u:%02u · %s",r->start_ms/60000,r->start_ms/1000%60,r->who); /* 显示原音起点与人物。 */
+        panel_text(p,57,y+22,17,0x63dec4,label); /* 让人物和正文视觉可分。 */
+        panel_text(p,57,y+51,22,0xedf4f7,r->text[0]?r->text:"（无可辨文字）"); /* 已按中文边界折行。 */
+    }
+    enroll_button(p,40,510,150,"返回列表",0); /* 返回当前录音页。 */
+    enroll_button(p,217,510,130,"上一页",0); /* 查看先前句子。 */
+    enroll_button(p,372,510,130,"下一页",0); /* 查看更多句子。 */
+    enroll_button(p,548,510,150,"整段播放",0); /* 保留原音回听。 */
+    enroll_button(p,730,510,150,"停止播放",0); /* 仅停止本地输出。 */
+}
+
 static void panel_draw(struct screen_panel *panel)
 {
     char text[96]; /* 保存已格式化的页号、日期和时长文本。 */
@@ -242,6 +277,10 @@ static void panel_draw(struct screen_panel *panel)
     size_t i; /* 遍历当前页和底部操作。 */
     int y, enabled; /* 当前行位置和按钮可用状态。 */
 
+    if (panel->detail_page) { /* 打开录音后显示时间和人物。 */
+        draw_dialogue(panel); /* 单独渲染对话详情。 */
+        return; /* 不叠加录音首页。 */
+    }
     if (panel->enrollment_page) { /* 登记页面单独渲染。 */
         draw_enrollment(panel); /* 显示人物和槽位。 */
         return; /* 不叠加归档列表。 */
@@ -298,6 +337,15 @@ static enum panel_action panel_click(const struct screen_panel *panel,int x, int
         if (y>=510 && y<568 && x>=526 && x<762) return PANEL_ENROLL_GO; /* 开始同段登记。 */
         return PANEL_NONE; /* 忽略页面外触点。 */
     }
+    if (panel->detail_page) { /* 详情中的同一行对应其音频片段。 */
+        if (y>=510 && y<568 && x>=40 && x<190) return PANEL_BACK; /* 返回列表。 */
+        if (y>=510 && y<568 && x>=217 && x<347) return PANEL_PREV; /* 向前翻句。 */
+        if (y>=510 && y<568 && x>=372 && x<502) return PANEL_NEXT; /* 向后翻句。 */
+        if (y>=510 && y<568 && x>=548 && x<698) return PANEL_START; /* 在详情中播放整段。 */
+        if (y>=510 && y<568 && x>=730 && x<880) return PANEL_PLAY_STOP; /* 停止本地声音。 */
+        if (x>=40 && x<984 && y>=PANEL_ROW_TOP && y<PANEL_ROW_TOP+5*PANEL_ROW_STEP && (y-PANEL_ROW_TOP)%PANEL_ROW_STEP<PANEL_ROW_HEIGHT) return (enum panel_action)(PANEL_PLAY_FIRST+(y-PANEL_ROW_TOP)/PANEL_ROW_STEP); /* 定位可回听句子。 */
+        return PANEL_NONE; /* 空白处不操作。 */
+    }
     if (y>=79 && y<116 && x>=318 && x<470) return PANEL_ENROLL; /* 进入登记页。 */
 
     for (i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++) { /* 点击范围直接沿用绘图坐标。 */
@@ -307,7 +355,7 @@ static enum panel_action panel_click(const struct screen_panel *panel,int x, int
     }
     if (40 <= x && 984 > x && PANEL_ROW_TOP <= y && PANEL_ROW_TOP + (int)PANEL_PAGE * PANEL_ROW_STEP > y &&
         (y - PANEL_ROW_TOP) % PANEL_ROW_STEP < PANEL_ROW_HEIGHT) /* 点击有效录音区域才尝试本地播放。 */
-        return (enum panel_action)(PANEL_PLAY_FIRST + (y - PANEL_ROW_TOP) / PANEL_ROW_STEP); /* 空白行仍由 panel_enabled 拒绝。 */
+        return (enum panel_action)((x>=865?PANEL_PLAY_FIRST:PANEL_DETAIL_FIRST) + (y - PANEL_ROW_TOP) / PANEL_ROW_STEP); /* 空白行仍由 panel_enabled 拒绝。 */
     return PANEL_NONE; /* 空白位置不会改变页面。 */
 }
 
@@ -316,6 +364,7 @@ static enum panel_action panel_key(char key)
     if ('1' <= key && '5' >= key) /* 数字键对应当前页可见的五条 WAV。 */
         return (enum panel_action)(PANEL_PLAY_FIRST + key - '1'); /* 选择一条完成录音。 */
     switch (key) { /* 终端操作与触摸调用同一套界面动作。 */
+    case 'd': return PANEL_DETAIL_FIRST; /* 从当前页打开第一条对话，便于无触摸调试。 */
     case 'e': return PANEL_ENROLL; /* 打开登记页。 */
     case 'h': return PANEL_BACK; /* 返回列表。 */
     case 'g': return PANEL_ENROLL_GO; /* 确认当前登记。 */
@@ -382,6 +431,7 @@ void screen_panel_close(struct screen_panel *panel)
     if (NULL == panel) /* 未创建时无需释放。 */
         return; /* 支持主程序集中清理。 */
     screen_enroll_close(&panel->enroll); /* 请求登记子进程收尾。 */
+    screen_dialogue_close(&panel->dialogue); /* 退出面板时归还文字。 */
     screen_playback_close(&panel->playback); /* 归还声卡与本地播放进程。 */
     screen_receiver_close(&panel->receiver); /* 结束本机接收并让已有归档收尾。 */
     screen_touch_close(&panel->touch); /* 先关闭输入。 */
@@ -448,6 +498,27 @@ static void panel_apply(struct screen_panel *panel, enum panel_action action)
 {
     size_t item; /* 本页被用户选中的录音位置。 */
 
+    if (panel->detail_page) { /* 对话页只处理本地浏览和回听。 */
+        if (action==PANEL_BACK) { /* 退出后释放结果文字。 */
+            panel->detail_page=0; /* 恢复录音列表。 */
+            screen_dialogue_close(&panel->dialogue); /* 无需保留详情副本。 */
+        } else if (action==PANEL_PREV) panel->dialogue.first-=PANEL_PAGE; /* 可用性检查已限制页号。 */
+        else if (action==PANEL_NEXT) panel->dialogue.first+=PANEL_PAGE; /* 前进到下一页。 */
+        else if (action==PANEL_REFRESH) screen_dialogue_load(&panel->dialogue,panel->root,&panel->selected); /* 手动重读状态。 */
+        else if (action==PANEL_PLAY_STOP) screen_playback_stop(&panel->playback); /* 不改变眼镜采集。 */
+        else if (action==PANEL_START) screen_playback_start(&panel->playback,panel->root,&panel->selected,panel->options.device); /* 读取原录音。 */
+        else if (action>=PANEL_PLAY_FIRST && action<=PANEL_PLAY_LAST) { /* 用户触摸了某一句。 */
+            const struct screen_line *row=&panel->dialogue.rows[panel->dialogue.first+(size_t)(action-PANEL_PLAY_FIRST)]; /* 对应真实采样区间。 */
+            if (screen_playback_range(&panel->playback,panel->root,&panel->selected,panel->options.device,row->start_ms,row->end_ms)) panel->playback.state=SCREEN_PLAYBACK_ERROR; /* 反馈打开或播放失败。 */
+        }
+        return; /* 防止同一动作再次落入录音页处理。 */
+    }
+    if (action>=PANEL_DETAIL_FIRST && action<=PANEL_DETAIL_LAST) { /* 列表左侧打开录音文字。 */
+        panel->selected=panel->items[panel->first+(size_t)(action-PANEL_DETAIL_FIRST)]; /* 固定当前录音。 */
+        screen_dialogue_load(&panel->dialogue,panel->root,&panel->selected); /* 读取已有结果或任务状态。 */
+        panel->detail_page=1; /* 切换页面。 */
+        return; /* 保持已启动的录音后台运行。 */
+    }
     switch (action) { /* 前面已检查按钮和录音行是否可用。 */
     case PANEL_ENROLL:
         panel->enrollment_page=1; /* 切换登记视图。 */
@@ -554,6 +625,14 @@ int screen_panel_loop(struct screen_panel *panel, uint32_t *pixels, uint32_t pit
             if (screen_receiver_open(&panel->receiver,panel->options.receiver,panel->options.eye,panel->root,panel->options.pair,panel->options.capture))
                 panel->receiver.state=SCREEN_LINK_FAILED; /* 显示真实重连结果。 */
             changed=1; /* 更新连接信息。 */
+        }
+        if (screen_mono_ms()-panel->last_check>=2000) { /* 状态变化最多两秒出现在屏幕上。 */
+            panel->last_check=screen_mono_ms(); /* 下次查询的起点。 */
+            if (panel->detail_page && !panel->dialogue.count) { /* 有已完成文字时不打断翻页。 */
+                screen_dialogue_load(&panel->dialogue,panel->root,&panel->selected); /* 自动刷新排队、运行和结束状态。 */
+                changed=1; /* 重绘当前详情。 */
+            }
+            if (panel->enrollment_page && !panel->enroll.pid && panel->enroll.request>0 && screen_enroll_state(panel->root,panel->enroll.request,panel->enroll.status,sizeof(panel->enroll.status))) changed=1; /* 显示模板实际建好或重录原因。 */
         }
         if (panel->enroll.started && panel->draw_second!=(int)(screen_mono_ms()/1000)) { /* 每秒绘制一次倒计时。 */
             panel->draw_second=(int)(screen_mono_ms()/1000); /* 记录本秒已显示。 */

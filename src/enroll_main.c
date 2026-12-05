@@ -123,6 +123,8 @@ static int enroll(struct voice_store *s,struct ble_link *b,const char *device,in
         return -1; /* 无法构造幂等请求。 */
     if (voice_enroll_begin(s,device,slot,person,path,sizeof(path),&key)) /* 先保存本地会话。 */
         return -1; /* 磁盘失败不向眼镜确认。 */
+    printf("@ENROLL SESSION %lld\n",(long long)key); /* 面板后续能追踪本会话的提取。 */
+    fflush(stdout); /* 即使 stdout 连着管道也立即送出编号。 */
     dir=open(path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC); /* 所有样本通过目录描述符写入。 */
     if (dir<0) /* 无法使用刚建立的目录。 */
         goto out; /* 标记本地准备失败。 */

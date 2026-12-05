@@ -10,6 +10,9 @@
 | M2 存储修订 | `versions/v0.2.1-m2` | 可设置剩余空间阈值，默认保留 256 MiB |
 | M3 | `versions/v0.3.0-m3` | 中文界面、触摸输入模拟、接收控制和 ALSA 播放 |
 | M4 | `versions/v0.4.0-m4` | 独立离线分析、带时间轴的 JSON、Linux 模型运行和完整软件联合测试 |
+| M5 | `versions/v0.5.0-m5` | BLE 双端登记、1000 包静音实测、准备取消、WAV 完整性保护 |
+| M6 | `versions/v0.6.0-m6` | 中文 B3/B6 开放集板测、单人提取及静音和多人质量拒绝 |
+| M7 | `versions/v0.7.0-m7` | 录后持久队列、逐句对话和按时间回听；听感待现场验收 |
 
 M1 在 Orange Pi Zero 3W 上运行 `make check`，并使用 AddressSanitizer 和 UndefinedBehaviorSanitizer 再跑一次。测试使用隔离的 BlueZ 服务和合成音频。真实配对、实际 MTU、短录和长录留到统一验收。
 

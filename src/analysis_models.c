@@ -1,4 +1,6 @@
 #include "analysis_models.h" /* 独立语音分析程序调用的本地模型接口。 */
+#include "dialogue.h" /* 将说话人边界与人物模板接到原始时间轴。 */
+#include <stdlib.h> /* 回收对话分段数组。 */
 
 #include <errno.h> /* 区分取消、模型输出无效和文件写入失败。 */
 #include <math.h> /* 检查模型时间戳是否为有限数。 */
@@ -188,8 +190,8 @@ static int write_text(FILE *out, const SherpaOnnxOfflineRecognizer *recognizer, 
 }
 
 static int write_transcript(FILE *out, const struct analysis_options *options, const float *audio,
-                            const struct analysis_span *spans, size_t span_count,
-                            const struct analysis_turn *turns, size_t turn_count,
+                            const struct dialogue_line *lines, size_t span_count,
+                            const struct voice_identity ids[ANALYSIS_MAX_SPEAKERS],
                             const volatile sig_atomic_t *interrupted)
 {
     SherpaOnnxOfflineRecognizerConfig config = {0}; /* 用可审查的参数构造离线识别器。 */
@@ -219,17 +221,18 @@ static int write_transcript(FILE *out, const struct analysis_options *options, c
             errno = EINTR; /* 让主程序不发布部分结果。 */
             goto out; /* 停止读取模型但先释放资源。 */
         }
-        span = &spans[i]; /* 取得当前语音时间段。 */
-        speaker = analysis_speaker(span, turns, turn_count); /* 在同一采样时间轴匹配说话人。 */
-        if (0 > speaker) /* 信息不足或本句混有多名说话人。 */
-            strcpy(label, "unknown"); /* 不假定说话人的真实身份。 */
-        else /* 编号只在本次录音结果内有意义。 */
-            snprintf(label, sizeof(label), "speaker_%d", speaker); /* 生成固定格式的匿名标签。 */
-        if (0 > fprintf(out, "%s\n    {\"start_ms\": %d, \"end_ms\": %d, \"speaker\": \"%s\", \"text\": ",
-                        i ? "," : "", (int)(span->begin / (ANALYSIS_RATE / 1000)),
-                        (int)(span->end / (ANALYSIS_RATE / 1000)), label) ||
-            0 > write_text(out, recognizer, audio, span) || EOF == fputc('}', out)) /* 按 JSON 数组顺序写出完整的一条。 */
-            goto out; /* 保留写入或模型失败。 */
+        span = &lines[i].time; /* 直接使用已按说话人边界切开的同一段音频。 */
+        speaker=lines[i].speaker; /* −2 表示同一时刻检测到多个不同声源。 */
+        const struct voice_identity *hit=speaker>=0?&ids[speaker]:NULL; /* 重叠不能归属到某个实名。 */
+        if (speaker<0) snprintf(label,sizeof(label),"%s",speaker==-2?"overlap":"unknown"); /* 保留显式状态。 */
+        else snprintf(label,sizeof(label),"speaker_%d",speaker); /* 每段录音内仍可区分未登记声源。 */
+        if (fprintf(out,"%s\n    {\"start_ms\": %d, \"end_ms\": %d, \"speaker\": \"%s\", \"overlap\": %s, \"person_id\": %d, \"display_name\": ",
+                    i?",":"",span->begin/16,(span->end+15)/16,label,speaker==-2?"true":"false",hit?hit->person:0)<0 ||
+            analysis_json_string(out,hit?hit->name:"") || fputs(", \"text\": ",out)==EOF) goto out; /* 显示名需要 JSON 转义。 */
+        if (span->end-span->begin<ANALYSIS_MIN_SAMPLES) { /* 极短边界不足以稳定转写。 */
+            if (analysis_json_string(out,"")) goto out; /* 保留可回听的原时间段。 */
+        } else if (write_text(out,recognizer,audio,span)) goto out; /* 重叠时仅记录混合语音能听辨的文字。 */
+        if (fputc('}',out)==EOF) goto out; /* 写盘失败不可发布。 */
     }
     ret = 0; /* 每条可用的语音均写入临时结果。 */
 out:
@@ -254,7 +257,14 @@ int analysis_write_segments(FILE *out, const float *audio, int32_t samples,
         perror("Pyannote/CAM++ 说话人分段"); /* 报告具体模型阶段及系统原因。 */
         return -1; /* 不把失败当作说话人未知。 */
     }
-    if (0 > write_transcript(out, options, audio, spans, span_count, turns, turn_count, interrupted)) { /* 最后加载文字识别模型并把匿名标签写到每条。 */
+    struct dialogue_line *lines=NULL; /* 来自 VAD 与真实说话人交界的短句。 */
+    struct voice_identity ids[ANALYSIS_MAX_SPEAKERS]={0}; /* 默认为未知人物。 */
+    size_t line_count=0; /* 仅发布有效区间。 */
+    if (dialogue_lines(spans,span_count,turns,turn_count,&lines,&line_count)) return -1; /* 对齐时间边界。 */
+    int err=dialogue_people(audio,lines,line_count,ids,interrupted); /* 先释放声纹推理内存。 */
+    if (!err) err=write_transcript(out,options,audio,lines,line_count,ids,interrupted); /* 接着逐句转写。 */
+    free(lines); /* 两个阶段都结束后释放时间轴。 */
+    if (err) { /* 仅完整执行才可发布。 */
         perror("SenseVoice 转写"); /* 区分转写失败与前两段模型错误。 */
         return -1; /* 不发布缺失条目的 JSON。 */
     }

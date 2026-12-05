@@ -35,3 +35,23 @@ make analysis SHERPA_DIR="$SHERPA_DIR"
 使用本机合规测试样本，先用 4 人登记，另外 2 人作为陌生人，每人另取一段查询。B3 和 B6 均正确识别 4/4，并拒绝 2/2 陌生人。同人最低余弦分别为 0.600 和 0.707；不同人最高为 0.366 和 0.417。加载并提取单个 3.2 秒窗口的中位耗时分别为 1.29 和 3.50 秒，峰值 RSS 约 106 和 216 MiB。板上单独测试了 20 秒单人、静音及多人 WAV；分别得到一个 192 维模板和两条质量拒绝。上述数据用于初步选型，真实眼镜远近讲和不同噪声需独立测量。
 
 当前默认推荐中文 ReDimNet2-B6，B3 适合希望缩短处理时间的部署。CPU 参照使用完整浮点声纹图，SenseVoice 使用现有 INT8 权重。模型导出工具为 `tools/export_voiceprint.py`，上游代码及权重来自 [ReDimNet2 作者仓库](https://github.com/PalabraAI/redimnet2)。权重指纹可用 `sha256sum` 复核，B3 为 `23bd7c29428906d371902acc37431b9ab904beb82bfe15e6feb585f801403419`，B6 为 `91cd2d59955ae172b70bd766b351a81d16a501a8def3c5970078ffed20f6b0a8`。
+
+## M7 自动分析和触屏对话
+
+安装 `libjson-c-dev` 后执行 `make screen`。使用 M6 的 SDK 编译 `make analysis SHERPA_DIR="$SHERPA_DIR"`，依次安装和启动后台。下例中的四个路径变量须先指向本机的录音根、SenseVoice 目录、分人模型目录和中文 B6 ONNX 文件。录音根与面板启动参数 `--record-dir` 相同。
+
+```sh
+install -d "$HOME/.local/lib/smartglass" "$HOME/.config/smartglass" "$HOME/.config/systemd/user"
+install -m 755 build/smartglass_hub build/smartglass_voice build/smartglass_analyze "$HOME/.local/lib/smartglass/"
+printf 'RECORD_DIR="%s"\nASR_DIR="%s"\nSPEAKER_DIR="%s"\nVOICE_MODEL="%s"\n' "$RECORD_DIR" "$ASR" "$SPEAKER" "$MODEL" > "$HOME/.config/smartglass/hub.env"
+install -m 644 deploy/smartglass-hub.service "$HOME/.config/systemd/user/"
+systemctl --user daemon-reload
+systemctl --user enable --now smartglass-hub.service
+systemctl --user status smartglass-hub.service
+```
+
+后台发现封存的 `日期/片段/audio.wav`，以及 `SD/` 下完成的 WAV。相同内容的副本共享一个任务，录音与转写存在同一个系统上，模型文件留在板上。后台一次只分析一条，进程中断后重新排队。失败会退避重试，连续三次失败后可先停止服务，用同一组参数运行 `smartglass_hub retry` 后再启动。可用空间低于 1 GiB 时排队等待。最大单卷沿用当前 300 秒限制。
+
+在触屏上点录音行左侧进入对话，右侧「播放」仍可播放整段。详情中短句按人声变化及重叠分界，点中一句按原 WAV 的时间段回听，点「上一页／下一页」浏览全文。没有有效语音时显示相应状态。登记页会跟踪同一会话的抽取结果。
+
+板测中，两个相同 WAV 来源只生成一个任务。一次四人公开普通话录音生成 24 个时间区间，21 个有识别文字，含 1 个被模型标为重叠的区间。耗时约音频时长的 1.03 倍，峰值 RSS 约 512 MiB；此数值没有人工逐句核对。模拟任务在结果发布后中断，重启使用已发布结果。真实 HDMI 的首页、登记页和对话页帧缓冲均已验证切换。对话回听以 ALSA 文件回环逐样本核对了 20–35 ms 区间。现场扬声器保持静音。

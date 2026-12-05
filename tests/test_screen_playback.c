@@ -41,6 +41,10 @@ int main(int argc, char **argv)
     wait_playback(&playback, SCREEN_PLAYBACK_IDLE); /* 播放完整时回到空闲态。 */
     assert(0 == screen_playback_start(&playback, argv[1], &items[1], "test_stereo")); /* 把两块不同电平的 WAV 实际写入测试用 PCM 文件。 */
     wait_playback(&playback, SCREEN_PLAYBACK_IDLE); /* shell 将核对左右声道、时长及跨块插值。 */
+    assert(screen_playback_range(&playback,argv[1],&items[1],"null",19,41)<0); /* 拒绝超出 40 毫秒录音的区间。 */
+    assert(screen_playback_range(&playback,argv[1],&items[1],"null",30,25)<0); /* 拒绝反向边界。 */
+    assert(!screen_playback_range(&playback,argv[1],&items[1],"test_interval",20,35)); /* 截取第二个电平的十五毫秒。 */
+    wait_playback(&playback,SCREEN_PLAYBACK_IDLE); /* 由下面的文件回环逐样本核对。 */
     assert(0 == screen_playback_start(&playback, argv[1], &items[1], "test_mono")); /* 模拟只接收一声道的原始设备，验证回退。 */
     wait_playback(&playback, SCREEN_PLAYBACK_IDLE); /* shell 将比较单声道输出与原 WAV 的全部采样。 */
     assert(0 == screen_playback_start(&playback, argv[1], &items[0], "smartglass_nonexistent_device")); /* 错误设备也异步打开。 */
