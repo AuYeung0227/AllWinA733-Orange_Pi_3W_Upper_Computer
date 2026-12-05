@@ -8,7 +8,7 @@
 
 ```bash
 sudo apt update
-sudo apt install -y git build-essential pkg-config libdbus-1-dev libopus-dev bluez dbus
+sudo apt install -y git build-essential pkg-config libdbus-1-dev libopus-dev bluez dbus libsqlite3-dev
 cd ~
 git clone https://github.com/AuYeung0227/AllWinA733-Orange_Pi_3W_Upper_Computer.git
 cd AllWinA733-Orange_Pi_3W_Upper_Computer
@@ -26,7 +26,7 @@ M1 新增 C 开发库，不能只 pull 而不安装依赖：
 
 ```bash
 sudo apt update
-sudo apt install -y pkg-config libdbus-1-dev libopus-dev bluez dbus
+sudo apt install -y pkg-config libdbus-1-dev libopus-dev bluez dbus libsqlite3-dev
 cd ~/AllWinA733-Orange_Pi_3W_Upper_Computer
 git status --short
 git pull --ff-only
@@ -181,6 +181,8 @@ GLASS_ADDRESS='填入眼镜的蓝牙地址'
 - OMI 固件若还需要首次配对或开启采集许可，可分别给面板增加 `--pair`、`--capture=on`。按「连接」时才会把明确提供的选项转给接收端。开启许可后，开始录音仍需另按「开始录音」。采集许可关闭时，开始按钮不可用。
 - 设备应答只表示写入得到确认。等待归档产生 `audio.wav` 后可点「刷新」。按「断开」或退出面板只结束本机接收。需要停止眼镜录音时先按「停止录音」。同一眼镜由界面、命令行或开机服务中的一个接收端使用。
 - 面板默认启动 `./build/smartglass_upper`，需要其中的 `--events` 接口。从项目目录以外启动或指定了 `BUILD_DIR` 时，用 `--receiver=路径` 指向同一版本的接收程序。
+
+声纹登记、模型与后台队列的部署见[语音中枢运行说明](docs/VOICE_HUB_RUN.md)。
 
 ## 7. 换到其他 C 项目时
 

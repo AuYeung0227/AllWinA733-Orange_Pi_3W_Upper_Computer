@@ -672,6 +672,46 @@ int ble_control_result(struct ble_link *link)
     return ret; /* 不因控制失败隐式停止或重发录音。 */
 }
 
+int ble_manage(struct ble_link *link, const uint8_t *request, int bytes, uint8_t *payload, int capacity, int *length)
+{
+    DBusMessage *reply; /* 每次管理读取都持有独立响应。 */
+    DBusMessageIter root, array; /* 检查 ReadValue 的字节数组。 */
+    const uint8_t *data; /* 只在释放 D-Bus 消息前使用。 */
+    struct timespec pause = {.tv_nsec=20000000L}; /* 给固件处理队列留二十毫秒。 */
+    int64_t until = recording_clock_ms(0) + 1800; /* 准备确认的固件截止为两秒。 */
+    int count, status; /* 响应总长度及业务处理结果。 */
+    *length = 0; /* 错误时调用者不会使用上一次回复。 */
+    if (bytes < 3 || !link->sync[0] || write_value(link,link->sync,request,bytes)) /* 只能使用连接时核验过的加密管理特征。 */
+        return -1; /* 返回底层 D-Bus 错误。 */
+    do { /* GATT 写应答可能早于固件的持久化处理。 */
+        reply = dictionary_method(link,link->sync,"ReadValue"); /* 读取同一特征。 */
+        if (!reply) /* 连接中断时不能再取得该会话回执。 */
+            return -1; /* 调用者保留未确认记录。 */
+        count = 0; /* 非字节数组回复不能用于登记。 */
+        data = NULL; /* 防止重用上次消息的地址。 */
+        if (dbus_message_iter_init(reply,&root) && dbus_message_iter_get_arg_type(&root)==DBUS_TYPE_ARRAY &&
+            dbus_message_iter_get_element_type(&root)==DBUS_TYPE_BYTE) { /* 先核验 D-Bus 签名。 */
+            dbus_message_iter_recurse(&root,&array); /* 访问连续的字节区。 */
+            dbus_message_iter_get_fixed_array(&array,&data,&count); /* 数组随 reply 释放。 */
+        }
+        status = 1; /* 尚未匹配本次请求时继续等待。 */
+        if (count >= 3 && data[1]==request[1] && data[2]==request[2]) { /* 不把别的请求的终态当成本次结果。 */
+            status = data[0]; /* 0 成功、1 处理中，其余为固件错误码。 */
+            if (!status && count-3 <= capacity) { /* 先核验目标缓冲容量。 */
+                memcpy(payload,data+3,(size_t)(count-3)); /* 复制负载后可以释放消息。 */
+                *length=count-3; /* 由对应命令检查精确布局。 */
+            } else if (!status) /* 回复长度超出此版本支持的边界。 */
+                status=-1; /* 不返回被截断的状态。 */
+        }
+        dbus_message_unref(reply); /* 任何响应只消费一次。 */
+        if (status!=1) /* 成功或固件明确拒绝时结束轮询。 */
+            return status; /* 保留具体设备错误码。 */
+        nanosleep(&pause,NULL); /* 等待期间登记收音线程会继续读包。 */
+    } while (recording_clock_ms(0)<until); /* 有界等候，避免永久占住管理特征。 */
+    errno=ETIMEDOUT; /* 客户端应核对同一会话。 */
+    return -1; /* 不声称眼镜提交成功。 */
+}
+
 void ble_close(struct ble_link *link)
 {
     if (NULL != link->pending_control) { /* 退出时可能仍有未确定的控制结果。 */

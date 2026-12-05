@@ -6,7 +6,7 @@ PKG_CONFIG ?= pkg-config
 BUILD_DIR ?= build
 TARGET := $(BUILD_DIR)/smartglass_upper
 SCREEN_TARGET := $(BUILD_DIR)/smartglass_screen
-SCREEN_OBJECTS := $(addprefix $(BUILD_DIR)/,screen_main.o screen_fb.o screen_drm.o screen_panel.o screen_archive.o screen_touch.o screen_receiver.o screen_playback.o)
+SCREEN_OBJECTS := $(addprefix $(BUILD_DIR)/,screen_main.o screen_fb.o screen_drm.o screen_panel.o screen_archive.o screen_touch.o screen_receiver.o screen_playback.o screen_enroll.o)
 SOURCES := src/main.c src/env_check.c src/protocol.c src/recording.c src/ble.c src/archive.c
 OBJECTS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
 CORE_OBJECTS := $(BUILD_DIR)/protocol.o $(BUILD_DIR)/recording.o $(BUILD_DIR)/archive.o
@@ -26,9 +26,16 @@ LDLIBS += $(shell $(PKG_CONFIG) --libs $(PACKAGES)) -pthread
 
 .PHONY: all screen analysis check check-screen check-analysis clean dependencies
 
-all: $(TARGET)
+ENROLL_TARGET := $(BUILD_DIR)/smartglass_enroll
+ENROLL_OBJECTS := $(BUILD_DIR)/enroll_main.o $(BUILD_DIR)/enroll_capture.o $(BUILD_DIR)/voice_store.o
+SQLITE_LIBS ?= -lsqlite3
 
-screen: $(SCREEN_TARGET)
+all: $(TARGET) $(ENROLL_TARGET)
+
+$(ENROLL_TARGET): $(ENROLL_OBJECTS) $(CORE_OBJECTS) $(BUILD_DIR)/ble.o
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) $(SQLITE_LIBS) -o "$@"
+
+screen: $(SCREEN_TARGET) $(ENROLL_TARGET)
 
 analysis check-analysis:
 	$(MAKE) -f Makefile.analysis $@ BUILD_DIR="$(BUILD_DIR)"
@@ -76,7 +83,11 @@ $(BUILD_DIR)/test_screen_receiver: tests/test_screen_receiver.c $(BUILD_DIR)/scr
 $(BUILD_DIR)/test_screen_playback: tests/test_screen_playback.c $(BUILD_DIR)/screen_archive.o $(BUILD_DIR)/screen_playback.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) "$<" "$(BUILD_DIR)/screen_archive.o" "$(BUILD_DIR)/screen_playback.o" $(ALSA_LDLIBS) -o "$@"
 
-check: $(TARGET) $(BUILD_DIR)/test_core $(BUILD_DIR)/test_archive $(BUILD_DIR)/fake_bluez
+$(BUILD_DIR)/test_enrollment: tests/test_enrollment.c $(BUILD_DIR)/enroll_capture.o $(BUILD_DIR)/voice_store.o $(CORE_OBJECTS)
+	$(CC) $(CPPFLAGS) $(APP_CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) $^ $(LDLIBS) $(SQLITE_LIBS) -o "$@"
+
+check: $(TARGET) $(BUILD_DIR)/test_core $(BUILD_DIR)/test_archive $(BUILD_DIR)/fake_bluez $(ENROLL_TARGET) $(BUILD_DIR)/test_enrollment
+	sh tests/test_core.sh "./$(BUILD_DIR)/test_enrollment"
 	sh tests/test_cli.sh "./$(TARGET)"
 	sh tests/test_core.sh "./$(BUILD_DIR)/test_core"
 	sh tests/test_core.sh "./$(BUILD_DIR)/test_archive"
@@ -91,8 +102,9 @@ check-screen: $(SCREEN_TARGET) $(TARGET) $(BUILD_DIR)/fake_bluez $(BUILD_DIR)/te
 	sh tests/test_screen_panel.sh "./$(SCREEN_TARGET)" "$(SCREEN_FONT)" "./$(BUILD_DIR)/test_screen_playback"
 
 clean:
+	rm -f -- $(ENROLL_OBJECTS) $(ENROLL_OBJECTS:.o=.d) "$(ENROLL_TARGET)"
 	rm -f -- $(OBJECTS) $(OBJECTS:.o=.d) "$(TARGET)" "$(BUILD_DIR)/test_core" "$(BUILD_DIR)/test_archive" "$(BUILD_DIR)/fake_bluez"
 	rm -f -- $(SCREEN_OBJECTS) $(SCREEN_OBJECTS:.o=.d) "$(SCREEN_TARGET)" "$(BUILD_DIR)/test_screen" "$(BUILD_DIR)/test_screen_touch" "$(BUILD_DIR)/test_screen_receiver" "$(BUILD_DIR)/test_screen_playback"
 	$(MAKE) -f Makefile.analysis clean-analysis BUILD_DIR="$(BUILD_DIR)"
 
--include $(OBJECTS:.o=.d) $(SCREEN_OBJECTS:.o=.d)
+-include $(OBJECTS:.o=.d) $(SCREEN_OBJECTS:.o=.d) $(ENROLL_OBJECTS:.o=.d)

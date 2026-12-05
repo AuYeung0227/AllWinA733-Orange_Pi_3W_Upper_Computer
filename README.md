@@ -6,6 +6,8 @@
 
 ## 语音中枢下一阶段
 
+声纹登记的板端入口和静默测试结果见[部署和验证](docs/VOICE_HUB_RUN.md)。
+
 | 查阅内容 | 文档 |
 | --- | --- |
 | 20 秒双端声纹登记、人物编号、录后逐句对话的需求与判定 | [需求规格](docs/VOICE_HUB_REQUIREMENTS.md) |
@@ -21,7 +23,7 @@ M0 用户请先安装本阶段新增依赖，再更新、编译：
 
 ```bash
 sudo apt update
-sudo apt install -y build-essential git pkg-config libdbus-1-dev libopus-dev bluez dbus
+sudo apt install -y build-essential git pkg-config libdbus-1-dev libopus-dev bluez dbus libsqlite3-dev
 cd ~/AllWinA733-Orange_Pi_3W_Upper_Computer
 git pull --ff-only
 make

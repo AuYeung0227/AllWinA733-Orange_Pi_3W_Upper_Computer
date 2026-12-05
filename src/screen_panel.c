@@ -1,5 +1,7 @@
 #include <errno.h> /* 处理系统调用失败与中断。 */
 #include <locale.h> /* 使用 UTF-8 解释界面文本。 */
+#include <limits.h> /* 限制人物编号。 */
+#include "screen_enroll.h" /* 后台登记独占蓝牙通知。 */
 #include <poll.h> /* 同时等候触摸与终端输入。 */
 #include <stdio.h> /* 为预览文件写入行数据，并格式化时长。 */
 #include <stdlib.h> /* 分配以及释放固定大小的界面缓冲。 */
@@ -26,6 +28,7 @@
 
 enum panel_action {
     PANEL_NONE, PANEL_PREV, PANEL_NEXT, PANEL_REFRESH, PANEL_PLAY_STOP, PANEL_LINK, PANEL_START, PANEL_STOP, PANEL_QUIT,
+    PANEL_ENROLL, PANEL_BACK, PANEL_SLOT1, PANEL_SLOT2, PANEL_SLOT3, PANEL_SLOT4, PANEL_PERSON_DOWN, PANEL_PERSON_UP, PANEL_REPLACE, PANEL_ENROLL_GO, /* 登记页动作。 */
     PANEL_PLAY_FIRST, PANEL_PLAY_LAST = PANEL_PLAY_FIRST + PANEL_PAGE - 1
 }; /* 触摸和键盘使用同一组操作值。 */
 
@@ -52,6 +55,8 @@ struct screen_panel {
     struct screen_touch touch; /* 没有指定设备时仍可在终端操作。 */
     struct screen_receiver receiver; /* 面板独自拥有的实时接收子进程。 */
     struct screen_playback playback; /* 按用户选中的 WAV 单独播放。 */
+    struct screen_enroll enroll; /* 后台任务、槽位及人物选择。 */
+    int enrollment_page,draw_second; /* 登记页面和倒计时刷新。 */
     struct screen_panel_options options; /* 只转发用户传入的眼镜和许可。 */
     const char *root; /* 引用 main 的录音目录参数。 */
     struct screen_recording items[PANEL_CAPACITY]; /* 记录最新的已完成录音。 */
@@ -196,6 +201,38 @@ static void panel_draw_status(struct screen_panel *panel)
     panel_text(panel, 594, 97, 17, 0x98a9b7, control); /* 控制消息与连接状态分别显示。 */
 }
 
+static void enroll_button(struct screen_panel *p,int x,int y,int w,const char *label,int selected)
+{
+    panel_rect(p,x,y,w,58,selected?0x28665a:0x233741); /* 高亮当前选项。 */
+    panel_text(p,x+12,y+37,21,0xedf4f7,label); /* 命中范围与文字位置相合。 */
+}
+static void draw_enrollment(struct screen_panel *p)
+{
+    char text[128]; /* 拼接编号和倒计时。 */
+    struct screen_enroll *e=&p->enroll; /* 当前登记过程。 */
+    panel_rect(p,0,0,PANEL_WIDTH,PANEL_HEIGHT,0x101820); /* 清除上次画布。 */
+    panel_text(p,40,62,32,0xedf4f7,"声纹登记"); /* 显示用途。 */
+    panel_text(p,40,114,21,0xaac1c6,"选择眼镜槽位"); /* 区分人物编号和眼镜槽。 */
+    for (int i=1;i<=4;i++) { /* 与设备的四个槽位一一对应。 */
+        snprintf(text,sizeof(text),"槽位 %d",i); /* 显示从一开始的槽号。 */
+        enroll_button(p,40+(i-1)*180,135,160,text,e->slot==i); /* 当前选择高亮。 */
+    }
+    if (e->person) snprintf(text,sizeof(text),"复录人物 %04d",e->person); /* 已有人物保留编号。 */
+    else strcpy(text,"新建人物"); /* 首次录入自动分配编号。 */
+    panel_text(p,40,249,24,0xedf4f7,text); /* 显示本机人物。 */
+    enroll_button(p,320,205,100,"上一个",0); /* 选择上一编号。 */
+    enroll_button(p,435,205,100,"下一个",0); /* 选择下一编号。 */
+    enroll_button(p,40,282,270,e->replace?"允许替换已占用槽位":"保护已占用槽位",e->replace); /* 明确是否替换。 */
+    panel_text(p,40,397,23,0x65ddc5,e->status[0]?e->status:"准备好后请单人对眼镜说话 20 秒"); /* 报告准备和结果。 */
+    if (e->started) { /* 眼镜确认后才开始显示倒计时。 */
+        int left=20-(int)((screen_mono_ms()-e->start_ms)/1000); /* 按单调时钟计时。 */
+        snprintf(text,sizeof(text),"采集中，剩余 %d 秒",left>0?left:0); /* 不显示负秒。 */
+        panel_text(p,40,441,26,0xedf4f7,text); /* 显示设备采集进度。 */
+    }
+    enroll_button(p,40,510,195,"返回录音列表",0); /* 保留正在进行的任务。 */
+    enroll_button(p,526,510,236,e->pending||e->pid?"登记进行中":"开始 20 秒登记",1); /* 单次显式开始。 */
+}
+
 static void panel_draw(struct screen_panel *panel)
 {
     char text[96]; /* 保存已格式化的页号、日期和时长文本。 */
@@ -205,10 +242,16 @@ static void panel_draw(struct screen_panel *panel)
     size_t i; /* 遍历当前页和底部操作。 */
     int y, enabled; /* 当前行位置和按钮可用状态。 */
 
+    if (panel->enrollment_page) { /* 登记页面单独渲染。 */
+        draw_enrollment(panel); /* 显示人物和槽位。 */
+        return; /* 不叠加归档列表。 */
+    }
     panel_rect(panel, 0, 0, PANEL_WIDTH, PANEL_HEIGHT, 0x101820); /* 清空画布并设置背景。 */
     panel_rect(panel, 40, 38, 5, 40, 0x63dec4); /* 用细色线标记标题区域。 */
     panel_text(panel, 59, 68, 32, 0xedf4f7, "录音记录"); /* 显示当前界面名称。 */
     panel_draw_status(panel); /* 蓝牙接收、控制应答和本地播放分开显示。 */
+    panel_rect(panel,318,79,152,37,0x24463f); /* 常驻登记入口。 */
+    panel_text(panel,332,105,19,0x93ecda,"声纹登记"); /* 不依赖已有录音。 */
     if (panel->archive_error) { /* 目录读取异常时直观提示。 */
         panel_text(panel, 59, 103, 18, 0xffb681, "部分录音目录无法读取"); /* 可在终端查看具体错误。 */
     } else if (0 < panel->count) { /* 有录音时显示当前页和总页数。 */
@@ -242,10 +285,20 @@ static void panel_draw(struct screen_panel *panel)
     }
 }
 
-static enum panel_action panel_click(int x, int y)
+static enum panel_action panel_click(const struct screen_panel *panel,int x, int y)
 {
     size_t i; /* 在固定按钮表里寻找命中项。 */
     const struct panel_button *b; /* 当前比较的按钮。 */
+    if (panel->enrollment_page) { /* 页面所见位置决定触摸动作。 */
+        if (y>=135 && y<193 && x>=40 && x<740 && (x-40)%180<160) return (enum panel_action)(PANEL_SLOT1+(x-40)/180); /* 选择眼镜槽位。 */
+        if (y>=205 && y<263 && x>=320 && x<420) return PANEL_PERSON_DOWN; /* 减小人物编号。 */
+        if (y>=205 && y<263 && x>=435 && x<535) return PANEL_PERSON_UP; /* 增大人物编号。 */
+        if (y>=282 && y<340 && x>=40 && x<310) return PANEL_REPLACE; /* 明确切换覆盖许可。 */
+        if (y>=510 && y<568 && x>=40 && x<235) return PANEL_BACK; /* 返回归档。 */
+        if (y>=510 && y<568 && x>=526 && x<762) return PANEL_ENROLL_GO; /* 开始同段登记。 */
+        return PANEL_NONE; /* 忽略页面外触点。 */
+    }
+    if (y>=79 && y<116 && x>=318 && x<470) return PANEL_ENROLL; /* 进入登记页。 */
 
     for (i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++) { /* 点击范围直接沿用绘图坐标。 */
         b = &buttons[i]; /* 读取按钮矩形。 */
@@ -263,6 +316,9 @@ static enum panel_action panel_key(char key)
     if ('1' <= key && '5' >= key) /* 数字键对应当前页可见的五条 WAV。 */
         return (enum panel_action)(PANEL_PLAY_FIRST + key - '1'); /* 选择一条完成录音。 */
     switch (key) { /* 终端操作与触摸调用同一套界面动作。 */
+    case 'e': return PANEL_ENROLL; /* 打开登记页。 */
+    case 'h': return PANEL_BACK; /* 返回列表。 */
+    case 'g': return PANEL_ENROLL_GO; /* 确认当前登记。 */
     case 'p': return PANEL_PREV; /* p 表示上一页。 */
     case 'n': return PANEL_NEXT; /* n 表示下一页。 */
     case 'r': return PANEL_REFRESH; /* r 表示刷新文件夹。 */
@@ -325,6 +381,7 @@ void screen_panel_close(struct screen_panel *panel)
 {
     if (NULL == panel) /* 未创建时无需释放。 */
         return; /* 支持主程序集中清理。 */
+    screen_enroll_close(&panel->enroll); /* 请求登记子进程收尾。 */
     screen_playback_close(&panel->playback); /* 归还声卡与本地播放进程。 */
     screen_receiver_close(&panel->receiver); /* 结束本机接收并让已有归档收尾。 */
     screen_touch_close(&panel->touch); /* 先关闭输入。 */
@@ -392,6 +449,33 @@ static void panel_apply(struct screen_panel *panel, enum panel_action action)
     size_t item; /* 本页被用户选中的录音位置。 */
 
     switch (action) { /* 前面已检查按钮和录音行是否可用。 */
+    case PANEL_ENROLL:
+        panel->enrollment_page=1; /* 切换登记视图。 */
+        if (!panel->enroll.slot) panel->enroll.slot=1; /* 首次选第一槽。 */
+        return; /* 尚未改变眼镜。 */
+    case PANEL_BACK:
+        panel->enrollment_page=0; /* 回到原录音列表。 */
+        return; /* 保留已经开始的后台任务。 */
+    case PANEL_SLOT1: case PANEL_SLOT2: case PANEL_SLOT3: case PANEL_SLOT4:
+        if (!panel->enroll.pid && !panel->enroll.pending) panel->enroll.slot=action-PANEL_SLOT1+1; /* 收音期间冻结选择。 */
+        return; /* 等待显式开始。 */
+    case PANEL_PERSON_DOWN: case PANEL_PERSON_UP:
+        if (!panel->enroll.pid && !panel->enroll.pending && ((action==PANEL_PERSON_UP && panel->enroll.person<INT_MAX) || (action==PANEL_PERSON_DOWN && panel->enroll.person>0)))
+            panel->enroll.person+=action==PANEL_PERSON_UP?1:-1; /* 人物零表示新建，其余编号复录。 */
+        return; /* 仅改变选择。 */
+    case PANEL_REPLACE:
+        if (!panel->enroll.pid && !panel->enroll.pending) panel->enroll.replace=!panel->enroll.replace; /* 只有明确选中才可覆盖。 */
+        return; /* 等待操作者发起。 */
+    case PANEL_ENROLL_GO:
+        if (!panel->enrollment_page || panel->enroll.pid || panel->enroll.pending) return; /* 防止连点。 */
+        if (!panel->options.eye || !panel->options.capture) { /* 检查面板配置的眼镜及采集许可。 */
+            snprintf(panel->enroll.status,sizeof(panel->enroll.status),"请先配置目标眼镜和采集许可"); /* 告知缺少的前提。 */
+            return; /* 不建立连接。 */
+        }
+        panel->enroll.pending=1; /* 等普通收音释放通知。 */
+        panel->enroll.reconnect=panel->receiver.pid>0; /* 登记后恢复原先连接。 */
+        if (panel->receiver.pid>0) screen_receiver_disconnect(&panel->receiver); /* 先封存普通录音。 */
+        return; /* 蓝牙工作不阻塞屏幕。 */
     case PANEL_PREV:
         panel->first -= PANEL_PAGE; /* 上一页起点已校验，减法不会下溢。 */
         return; /* 等待调用方统一重绘。 */
@@ -458,6 +542,23 @@ int screen_panel_loop(struct screen_panel *panel, uint32_t *pixels, uint32_t pit
         receiver_pid = panel->receiver.pid; /* 在非阻塞回收之前记录进程是否运行。 */
         changed = screen_receiver_update(&panel->receiver); /* 读状态、推进发送并处理超时。 */
         changed |= screen_playback_update(&panel->playback); /* 不需要等待正在播放的子进程。 */
+        changed |= screen_enroll_update(&panel->enroll); /* 取得登记进度及终态。 */
+        if (panel->enroll.pending && !panel->receiver.pid) { /* 普通收音已退出。 */
+            panel->enroll.pending=0; /* 对同一点击只启动一次。 */
+            if (screen_enroll_launch(&panel->enroll,panel->root,panel->options.eye))
+                snprintf(panel->enroll.status,sizeof(panel->enroll.status),"登记程序启动失败"); /* 提示检查安装。 */
+            changed=1; /* 刷新页面。 */
+        }
+        if (panel->enroll.reconnect && !panel->enroll.pending && !panel->enroll.pid && !panel->receiver.pid) { /* 恢复登记前的普通接收。 */
+            panel->enroll.reconnect=0; /* 每次完成只尝试一次。 */
+            if (screen_receiver_open(&panel->receiver,panel->options.receiver,panel->options.eye,panel->root,panel->options.pair,panel->options.capture))
+                panel->receiver.state=SCREEN_LINK_FAILED; /* 显示真实重连结果。 */
+            changed=1; /* 更新连接信息。 */
+        }
+        if (panel->enroll.started && panel->draw_second!=(int)(screen_mono_ms()/1000)) { /* 每秒绘制一次倒计时。 */
+            panel->draw_second=(int)(screen_mono_ms()/1000); /* 记录本秒已显示。 */
+            changed=1; /* 保持正常触摸响应。 */
+        }
         if (0 < receiver_pid && 0 == panel->receiver.pid) { /* 接收端退出后已经封存可用音频。 */
             panel_refresh(panel); /* 重新读取完整 WAV，而不是相信断开时一定保存了文件。 */
             changed = 1; /* 列表或连接显示需要更新。 */
@@ -469,7 +570,7 @@ int screen_panel_loop(struct screen_panel *panel, uint32_t *pixels, uint32_t pit
         } else if (0 != (fds[0].revents & POLLIN)) { /* 已有新触摸事件可读。 */
             ret = screen_touch_read(&panel->touch, PANEL_WIDTH, PANEL_HEIGHT, &x, &y); /* 直接映射到绘制使用的逻辑画布。 */
             if (0 < ret) /* 只有新的按下动作才参与命中检测。 */
-                action = panel_click(x, y); /* 把像素坐标转换成同一套按钮动作。 */
+                action = panel_click(panel,x, y); /* 把像素坐标转换成同一套按钮动作。 */
             else if (0 > ret) { /* 输入节点返回读错误。 */
                 perror("read touch event"); /* 输出实际原因。 */
                 fds[0].fd = -1; /* 防止同一故障重复触发。 */

@@ -24,6 +24,7 @@ int ble_connect(struct ble_link *link, const char *address, int pair, int captur
                 const volatile sig_atomic_t *stop); /* 发现服务、按需握手并取得音频 FD。 */
 int ble_control(struct ble_link *link, uint8_t command); /* 有响应写入单个控制字节。 */
 int ble_control_result(struct ble_link *link); /* 返回一表示应答成功，零表示尚无应答，负值表示失败。 */
+int ble_manage(struct ble_link *link, const uint8_t *request, int bytes, uint8_t *payload, int capacity, int *length); /* 在加密管理特征上按请求号收取完整响应。 */
 void ble_close(struct ble_link *link); /* 按已取得资源释放 FD、连接和总线。 */
 
 #endif
