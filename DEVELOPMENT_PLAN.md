@@ -6,6 +6,8 @@
 
 ## 1. 已确定的开发方向
 
+M8 的性能复验采用同一条四人录音，对照七种计算组合。首轮选定声纹投影用 NPU、转写分图用 CPU 的方案。七组用时、峰值内存及切换步骤见[首轮性能对照](docs/A733_INFERENCE_PROFILE.md)。
+
 用户指定采用已安装的 `embedded-linux-c-style` 技能，以正点原子 I.MX6U 教材蒸馏的嵌入式 Linux 用户态 C 风格编写程序。
 
 **主体、通信、存储和 UI 均使用 C；不以 Python/PySide6 作为实现方案。** 原 desktop-app 的 Python 程序只作协议、行为和交互参考。后续算法优先评估 C/C++ 库的 C 接口或独立可执行后端；不擅自引入 Python 运行依赖。

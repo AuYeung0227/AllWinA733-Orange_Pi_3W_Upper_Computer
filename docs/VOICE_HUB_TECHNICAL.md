@@ -35,6 +35,8 @@
 
 ## A733 NPU 验证方法
 
+关于 B6 声纹和 SenseVoice 转写，原权重的精度、全志转换的子图、CPU 整句词表及各自实测耗时已逐项列出。[量化、部署与分阶段实测](A733_INFERENCE_PROFILE.md)
+
 板上可见 `/dev/vipcore`，本机已有厂商示例和运行库。Orange Pi 手册给出了在 PC 的 ACUITY 容器中处理 ONNX 模型的流程。最初的 CPU 验证用于建立参照，后续真机已验证部分编码层及投影。[Orange Pi Zero 3W 用户手册，第 3.35 节](https://cdn.promelec.ru/upload/items/2026/10/22/OrangePi_Zero3W_A733_User%20Manual_v1.0.pdf#page=199)
 
 **已验证的虚拟机工具链。** 2026-12-05 通过 SSH 登录 x86_64 Ubuntu 虚拟机，确认 Docker 服务版本为 29.1.3，镜像为 `ubuntu-npu:v2.0.10.2`。SDK 的 `machinfo/a733/config.mk` 指定 NPU v3、软件 v2.0。使用 ACUITY 6.30.22 和 Vivante IDE 5.11.0，以 `VIP9000NANODI_PLUS_PID0X1000003B` 为目标，在临时容器导入厂商 LeNet、使用示例图像做 UINT8 量化并导出 `network_binary.nb`，实测产物 **443144 字节**。本次样例来自 Caffe。同一产物已经在香橙派真实 NPU 执行并返回十类分数。

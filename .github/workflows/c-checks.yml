@@ -28,7 +28,7 @@ jobs:
       - name: Install C dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libdbus-1-dev libopus-dev dbus libdrm-dev libfreetype-dev libasound2-dev fonts-wqy-zenhei
+          sudo apt-get install -y build-essential pkg-config libdbus-1-dev libopus-dev dbus libdrm-dev libfreetype-dev libasound2-dev libjson-c-dev libsqlite3-dev libssl-dev fonts-wqy-zenhei
       - name: Build and run behavior tests
         run: make check check-screen check-analysis CFLAGS="-std=c11 -O2 -Werror"
       - name: Address and undefined behavior checks

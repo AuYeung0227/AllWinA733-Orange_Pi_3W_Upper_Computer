@@ -182,6 +182,11 @@ static int write_result(FILE *out,const struct audio_source *source,const struct
     long long elapsed_ms, audio_ms; /* 以毫秒形式保存，不受语言环境的小数点影响。 */
     const char *version; /* 从实际加载的 C 运行库读取版本。 */
     char expected[16] = "null"; /* 自动聚类不提供已知人数。 */
+    const char *asr_backend = "cpu"; /* 普通 Sherpa 转写是默认参照。 */
+    if (getenv("SMARTGLASS_ASR_CPU_CTC")) /* 整句 CPU 词表可搭配两种编码器。 */
+        asr_backend = getenv("SMARTGLASS_ASR_ENCODER") ? "cpu+vip-encoder+cpu-ctc" : "cpu-split-ctc"; /* 准确记录选择的组合。 */
+    else if (getenv("SMARTGLASS_ASR_HEAD")) /* 兼容原逐帧硬件词表。 */
+        asr_backend = getenv("SMARTGLASS_ASR_ENCODER") ? "cpu+vip-encoder+vip-ctc" : "cpu+vip-ctc"; /* 沿用原结果标签。 */
 
     if (0 > clock_gettime(CLOCK_MONOTONIC, &start)) /* 失败时不生成无法验证耗时的结果。 */
         return -1; /* 保留时钟错误。 */
@@ -196,7 +201,7 @@ static int write_result(FILE *out,const struct audio_source *source,const struct
         fputs(",\n  \"configured_backends\": {\"speaker\": ",out)==EOF ||
         0 > analysis_json_string(out,getenv("SMARTGLASS_VOICE_HEAD")?"cpu+vip-projection":"cpu") ||
         fputs(", \"asr\": ",out)==EOF ||
-        0 > analysis_json_string(out,getenv("SMARTGLASS_ASR_ENCODER")?"cpu+vip-encoder+vip-ctc":getenv("SMARTGLASS_ASR_HEAD")?"cpu+vip-ctc":"cpu") ||
+        0 > analysis_json_string(out,asr_backend) ||
         fputs("},\n  \"pipeline_sha256\": ",out)==EOF ||
         (getenv("SMARTGLASS_RECIPE")?analysis_json_string(out,getenv("SMARTGLASS_RECIPE")):fputs("null",out)==EOF?-1:0)<0 || /* 标明部署配置，硬件实际运行次数另记。 */
         0 > fprintf(out, ",\n  \"threads\": %d,\n  \"speaker_count_expected\": %s,\n  \"segments\": [",

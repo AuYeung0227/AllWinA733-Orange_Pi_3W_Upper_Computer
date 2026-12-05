@@ -6,9 +6,21 @@
 #include <errno.h> /* 区分取消、模型输出无效和文件写入失败。 */
 #include <math.h> /* 检查模型时间戳是否为有限数。 */
 #include <string.h> /* 补零和复制最后一帧的真实样本。 */
+#include <time.h> /* 用单调时钟分开测量分段、认人和转写。 */
 #include <sherpa-onnx/c-api/c-api.h> /* 使用 Sherpa ONNX 的公开 C API。 */
 
 #define VAD_WINDOW 512 /* Silero 在 16 kHz 下每 32 ms 检查一次语音。 */
+
+static void profile_phase(struct timespec *previous, const char *phase)
+{
+    struct timespec now; /* 本阶段已经完成，读取实际经过的时间。 */
+    if (!previous || clock_gettime(CLOCK_MONOTONIC, &now)) /* 日常运行不读时钟，诊断失败也不影响分析。 */
+        return; /* 只跳过本条诊断。 */
+    double ms = (now.tv_sec - previous->tv_sec) * 1000.0 +
+                (now.tv_nsec - previous->tv_nsec) / 1000000.0; /* 跨秒也统一换算成毫秒。 */
+    *previous = now; /* 下一阶段从同一个边界开始。 */
+    fprintf(stderr, "profile phase=%s ms=%.3f\n", phase, ms); /* 仅记录阶段名和用时。 */
+}
 
 const char *analysis_runtime_version(void)
 {
@@ -197,8 +209,9 @@ static int write_transcript(FILE *out, const struct analysis_options *options, c
 {
     SherpaOnnxOfflineRecognizerConfig config = {0}; /* 用可审查的参数构造离线识别器。 */
     const SherpaOnnxOfflineRecognizer *recognizer=NULL; /* 完整 CPU 路线的离线识别器。 */
-    struct asr_hybrid *hybrid=NULL; /* 混合路线只加载前段 INT8 编码器和 CTC 硬件层。 */
-    const char *prefix=getenv("SMARTGLASS_ASR_PREFIX"),*head=getenv("SMARTGLASS_ASR_HEAD"); /* 成对配置两段模型。 */
+    struct asr_hybrid *hybrid=NULL; /* 分图路线按配置加载编码前缀、可选 NPU 编码块和词表。 */
+    const char *prefix=getenv("SMARTGLASS_ASR_PREFIX"),*head=getenv("SMARTGLASS_ASR_HEAD"); /* 编码前缀与可选硬件词表。 */
+    const char *cpu_head = getenv("SMARTGLASS_ASR_CPU_CTC"); /* 整句运行的量化 CPU 词表。 */
     const struct analysis_span *span; /* 指向本条语音区间。 */
     int speaker, ret = -1; /* 保存匿名编号及写入结果。 */
     char label[32]; /* 保存 JSON 中的 speaker_N 或 unknown。 */
@@ -214,8 +227,8 @@ static int write_transcript(FILE *out, const struct analysis_options *options, c
     config.model_config.sense_voice.language = options->language; /* 支持 auto 或明确支持的语言。 */
     config.model_config.sense_voice.use_itn = 1; /* 输出模型支持的文字规整形式。 */
     config.decoding_method = "greedy_search"; /* 使用单路解码来控制资源。 */
-    if (getenv("SMARTGLASS_ASR_ENCODER") && (!prefix || !head)) { errno=EINVAL; return -1; } /* 编码加速配置必须包含配套的 CPU 前缀和 CTC。 */
-    if (prefix || head) hybrid=asr_hybrid_open(prefix,head,options->tokens,options->language); /* 选择硬件时必须真正加载该后端。 */
+    if (prefix || head || cpu_head || getenv("SMARTGLASS_ASR_ENCODER"))
+        hybrid = asr_hybrid_open(prefix, head, options->tokens, options->language); /* 显式配置交给分图入口核验，只准使用一个词表。 */
     else recognizer=SherpaOnnxCreateOfflineRecognizer(&config); /* 保留完整 CPU 参照。 */
     if (!hybrid && !recognizer) { /* 配置或初始化失败不能报告成功。 */
         errno = EIO; /* 报告 SenseVoice 初始化失败。 */
@@ -253,11 +266,17 @@ int analysis_write_segments(FILE *out, const float *audio, int32_t samples,
     struct analysis_span spans[ANALYSIS_MAX_SPANS]; /* 每条最多十秒的待转写区间。 */
     struct analysis_turn turns[ANALYSIS_MAX_TURNS]; /* 只保留可用于时间对齐的字段。 */
     size_t span_count = 0, turn_count = 0; /* 无可用语音时输出空数组。 */
+    struct timespec start; /* 每个音频窗口都有独立的计时边界。 */
+    struct timespec *mark = NULL; /* 默认关闭诊断。 */
+    const char *profile = getenv("SMARTGLASS_PROFILE"); /* 使用本次进程的设置。 */
+    if (profile && !strcmp(profile, "1") && !clock_gettime(CLOCK_MONOTONIC, &start)) /* 只在明确开启时计时。 */
+        mark = &start; /* 本窗口四个阶段共用同一时钟。 */
 
     if (0 > analysis_find_speech(options, audio, samples, spans, &span_count, interrupted)) { /* 第一步只启动小型语音检测模型。 */
         perror("Silero 语音分段"); /* 明确提示失败阶段。 */
         return -1; /* 上层清理临时文件。 */
     }
+    profile_phase(mark, "vad"); /* 包含语音检测模型的加载、执行和释放。 */
     if (!span_count) /* 静音录音可以给出成功的空结果。 */
         return 0; /* 静音无需启动两个重模型。 */
     if (0 > analysis_find_turns(options, audio, samples, turns, &turn_count, interrupted)) { /* 第二步利用模型区分同一 WAV 中的声源。 */
@@ -268,8 +287,13 @@ int analysis_write_segments(FILE *out, const float *audio, int32_t samples,
     struct voice_identity ids[ANALYSIS_MAX_SPEAKERS]={0}; /* 默认为未知人物。 */
     size_t line_count=0; /* 仅发布有效区间。 */
     if (dialogue_lines(spans,span_count,turns,turn_count,&lines,&line_count)) return -1; /* 对齐时间边界。 */
+    profile_phase(mark, "diarization"); /* 包含分人、重叠判定和时间边界整理。 */
     int err=dialogue_people(audio,lines,line_count,ids,interrupted); /* 先释放声纹推理内存。 */
-    if (!err) err=write_transcript(out,options,audio,lines,line_count,ids,interrupted); /* 接着逐句转写。 */
+    profile_phase(mark, "identity"); /* 包含 B6 提取及人物库比对。 */
+    if (!err) { /* 身份提取成功后才运行并计时转写。 */
+        err = write_transcript(out, options, audio, lines, line_count, ids, interrupted); /* 逐句生成中文和时间轴。 */
+        profile_phase(mark, "asr"); /* 包括加载识别模型、逐句转写和释放模型。 */
+    }
     free(lines); /* 两个阶段都结束后释放时间轴。 */
     if (err) { /* 仅完整执行才可发布。 */
         perror("SenseVoice 转写"); /* 区分转写失败与前两段模型错误。 */

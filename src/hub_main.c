@@ -40,6 +40,9 @@ static int pipeline_digest(const char *asr,const char *vad,const char *seg,const
         if (files[i] && voice_digest(files[i],hash)) goto done; /* 配置指向缺失模型时不能使用旧结果。 */
         if (EVP_DigestUpdate(ctx,hash,strlen(hash)+1)!=1) goto done; /* 收录终止字符以区分每项。 */
     }
+    const char *cpu_ctc = getenv("SMARTGLASS_ASR_CPU_CTC"); /* 新词表只影响显式选用它的任务。 */
+    if (cpu_ctc && (voice_digest(cpu_ctc, hash) ||
+        EVP_DigestUpdate(ctx, hash, strlen(hash) + 1) != 1)) goto done; /* 保留原配置任务键，新模型单独归档。 */
     if (EVP_DigestFinal_ex(ctx,digest,&size)!=1 || size!=32) goto done; /* 只接受完整摘要。 */
     for (unsigned int i=0;i<size;i++) snprintf(pipeline_tag+2*i,3,"%02x",digest[i]); /* 保存为可移植的十六进制任务键。 */
     rc=setenv("SMARTGLASS_RECIPE",pipeline_tag,1); /* 发布的对话会记录同一个配置指纹。 */
