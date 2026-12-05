@@ -2,16 +2,19 @@
 
 面向 **Orange Pi Zero 3W / Allwinner A733** 的智能眼镜 **Linux 用户态 C 上位机**。
 
-> `main` 分支软件版本：**0.1.0-m1**。已实现 BLE 扫描、指定眼镜连接、基本控制、接收 Opus、自动分目录保存和生成 WAV。x64/ARM64 自动测试通过；**真实眼镜的 MTU、10 分钟收音与无线稳定性仍待板测**，屏幕 UI 尚未实现。
+> **当前板测版本为 M8。** 香橙派通过 BLE 接收眼镜音频，在本机做人物比对和普通话转写，触屏支持查看对话和逐句回听。中文 ReDimNet2-B6 和 SenseVoice-Small 都已在 A733 上运行部分训练层。真人双端登记与当前眼镜 SD 故障的验收状态见[板端运行记录](docs/VOICE_HUB_RUN.md)。
 
-## 语音中枢文档
+## 语音中枢
 
-M4 实屏联调版和后续 M5–M8 文档维护在 `codex/milestone-builds`。可按以下入口核对当前设计。
+新版增加 BLE 声纹登记、板端 B3/B6 人物识别与录后自动中文对话页。部署、各阶段实测数据和现场待验项见[语音中枢运行说明](docs/VOICE_HUB_RUN.md)。
 
-- [需求规格与 12 项判定方法](https://github.com/AuYeung0227/AllWinA733-Orange_Pi_3W_Upper_Computer/blob/codex/milestone-builds/docs/VOICE_HUB_REQUIREMENTS.md)
-- [技术设计、模型调研与全志工具链验证](https://github.com/AuYeung0227/AllWinA733-Orange_Pi_3W_Upper_Computer/blob/codex/milestone-builds/docs/VOICE_HUB_TECHNICAL.md)
-- [开发路线与板上验收表](https://github.com/AuYeung0227/AllWinA733-Orange_Pi_3W_Upper_Computer/blob/codex/milestone-builds/docs/VOICE_HUB_ROADMAP.md)
-- [给眼镜固件开发者的 BLE 登记交接](https://github.com/AuYeung0227/AllWinA733-Orange_Pi_3W_Upper_Computer/blob/codex/milestone-builds/docs/BLE_ENROLLMENT_HANDOFF.md)
+| 查阅内容 | 文档 |
+| --- | --- |
+| 20 秒双端声纹登记、人物编号、录后逐句对话的需求与判定 | [需求规格](docs/VOICE_HUB_REQUIREMENTS.md) |
+| 板上存储与内存、模型选型、CPU 和 A733 NPU 验证 | [技术设计](docs/VOICE_HUB_TECHNICAL.md) |
+| M5–M8 开发顺序、板测用例和版本核对 | [开发路线](docs/VOICE_HUB_ROADMAP.md) |
+| 两个模型的实际 CPU/NPU 分工、构建、安装与资源实测 | [A733 模型部署](docs/A733_VOICE_NPU.md) |
+| 交给眼镜固件开发者的 BLE 接口及交付要求 | [固件交接](docs/BLE_ENROLLMENT_HANDOFF.md) |
 
 ## 部署与开始
 
@@ -21,7 +24,7 @@ M0 用户请先安装本阶段新增依赖，再更新、编译：
 
 ```bash
 sudo apt update
-sudo apt install -y build-essential git pkg-config libdbus-1-dev libopus-dev bluez dbus
+sudo apt install -y build-essential git pkg-config libdbus-1-dev libopus-dev bluez dbus libsqlite3-dev
 cd ~/AllWinA733-Orange_Pi_3W_Upper_Computer
 git pull --ff-only
 make
@@ -30,6 +33,8 @@ make check
 ```
 
 扫描出眼镜后，按部署指南填写地址并使用 --manual 联调。连接本身不自动开始录音；运行中输入 start / stop / auto / standby，回车发送，quit 只退出本机。
+
+使用 OMI `9d9ed5e` 固件时，先按部署指南核对单一绑定所有者和采集许可。上位机提供 `--pair` 与 `--capture=on|off`，以眼镜确认的授权状态为准。
 
 ## 使用的 C 风格
 
@@ -56,28 +61,39 @@ Recordings/YYYY-MM-DD/YYYYMMDD_HHMMSS_00001/
 
 WAV 正式完成前使用 audio.wav.pending。原始包先写入，解码错误保留原始数据和 pending，不能发布伪正常 WAV。缺包、重复、倒序、坏包处分段；当前按 2 秒收包静默推断边界，不能把一个文件当成一句话。
 
-日期使用板子本地时区，文件名时间是否准确取决于板子校时。M1 尚未实现启动恢复或自动重连，恢复与长期部署在 M2 完善。
+连续接收默认每 30 分钟有效音频换卷。可用 `--segment-seconds` 调整上限。正常换卷在 `metadata.json` 中记录 `segment_limit`，每卷各有 WAV、原始包和元数据。
+
+日期使用板子本地时区，文件名时间取决于板子校时。中断片段可以用 `--recover` 恢复经过检查点验证的 PCM 前缀。可选择启用用户服务，使用既有配对连接接收。 [M2 归档与部署](docs/M2.md)
+
+接收和恢复默认给录音分区保留 256 MiB，可用 `--min-free-mib` 调整。WAV 每小时约 115.2 MB，原始包、日志、恢复副本和模型权重另计。
 
 ## 能力边界与进度
 
 | 阶段 | 状态 |
 |---|---|
 | M0 基础工程和检查 | 已通过用户板端基础检查 |
-| M1 蓝牙、控制、收音、WAV | 软件与自动测试完成，真实眼镜验收待执行 |
-| M2 恢复、长期运行、开机运行 | 待开发与板测 |
-| M3 1024×600 C 屏幕 UI | 待接屏并确认驱动 |
-| M4 转写与逐句说话人分析 | 后续评估 |
-| M5 可选 BLE 固件扩展 | 后续确定 |
+| M1 蓝牙、控制、收音、WAV | 新眼镜固件已在真机通过加密、开始、停止、撤权，连续收取并分卷保存 |
+| M2 恢复、长期运行、开机运行 | 换卷、检查点恢复、空间保护及可选用户服务已实现，真实断电与开机过程待验收 |
+| M3 1024×600 C 屏幕 UI | 已在实体屏上验证中文面板、触摸点播以及从 HDMI 屏扬声器听到原有眼镜录音。点播优先使用 48 kHz 双声道。 |
+| M4 语音转写与说话人分析 | 板端已跑通本地模型，输出带时间轴的 JSON。识别质量待实际录音验收 |
+| M5 双端声纹登记 | 眼镜和香橙派核对 20 秒及 1000 包，真人有效登记待验 |
+| M6 板上人物识别 | B3/B6 均已板测，默认采用 B6 中文权重 |
+| M7 录后对话 | 自动队列、分人、重叠标记、中文转写与逐句回听已部署 |
+| M8 A733 推理 | 声纹投影、转写末编码块前馈网络及 CTC 在 NPU 执行，其余计算在板端 CPU |
 
-现有眼镜 BLE 只提供音频、编码和基本控制。CPU/VAD/声纹/SD 完整状态、声纹录入删除及历史 SD 文件下载当前未提供。自动模式需要眼镜已有有效模板，首次测试采用手动模式。
+当前交接固件提供实时音频、编码、加密管理、四槽声纹登记与 SD 文件协议。当前眼镜在 SD 列目录阶段返回卡 I/O 超时。实时收音和声纹登记可独立运行。
 
 收到控制应答不代表眼镜已保存或切换完成。**quit、Ctrl+C、--seconds 到时以及断开蓝牙都不会额外发送 stop，眼镜 SD 可能继续录音。**
 
 ## 文档与验证
 
 - [开发计划](DEVELOPMENT_PLAN.md)
+- [阶段版本和验收记录](docs/MILESTONES.md)
+- [香橙派统一验收](docs/ACCEPTANCE.md)
+- [离线语音分析](docs/ANALYSIS.md)
 - [M1 实现、资源所有权与限制](docs/M1.md)
 - [验证记录](docs/VALIDATION.md)
 - [来源与依赖核查](docs/PROVENANCE.md)
 
 M0/M1 基础源码独立编写，不复制上游私有历史或教材源码。录音、转写、声纹和凭据不作为源码提交。协议兼容性参考 [原 Smart-Glass](https://github.com/AuYeung0227/Smart-Glass) 的 main / 42c9080a8c4ccf6db3defdbb4e4b4b8f4c5b37b6。
+

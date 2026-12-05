@@ -1,0 +1,12 @@
+CC ?= cc
+BUILD_DIR ?= build
+VIP_DIR ?=
+CFLAGS ?= -std=c11 -O2
+
+.PHONY: npu
+npu: $(BUILD_DIR)/libsmartglass_vip.so
+
+$(BUILD_DIR)/libsmartglass_vip.so: src/vip_backend.c
+	@test -f "$(VIP_DIR)/inc/vip_lite.h" && test -f "$(VIP_DIR)/libVIPhal.so" || { echo "请指定 A733 SDK 的 aarch64 v2.0 VIP_DIR"; exit 1; }
+	mkdir -p "$(BUILD_DIR)"
+	$(CC) $(CFLAGS) -D_POSIX_C_SOURCE=200809L -Wall -Wextra -fPIC -shared -isystem "$(VIP_DIR)/inc" "$<" -L"$(VIP_DIR)" -Wl,-rpath,"$(abspath $(VIP_DIR))" -pthread -lNBGlinker -lVIPhal -o "$@"

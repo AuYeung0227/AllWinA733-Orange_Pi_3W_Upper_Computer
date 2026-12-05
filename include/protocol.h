@@ -8,6 +8,7 @@
 #define GLASS_AUDIO "19b10001-e8f2-537e-4f6c-d104768a1214" /* Opus 通知特征。 */
 #define GLASS_CODEC "19b10002-e8f2-537e-4f6c-d104768a1214" /* 编码类型特征。 */
 #define GLASS_CONTROL "19b10003-e8f2-537e-4f6c-d104768a1214" /* 单字节控制特征。 */
+#define GLASS_SYNC "19b10004-e8f2-537e-4f6c-d104768a1214" /* 当前 OMI 固件的加密采集状态特征。 */
 #define AUDIO_PACKET_MAX 163 /* 三字节头加最多 160 字节 Opus。 */
 #define AUDIO_RATE 16000 /* 解码采样率，单位 Hz。 */
 #define AUDIO_SAMPLES 320 /* 每包 20ms 对应的单声道样本数。 */

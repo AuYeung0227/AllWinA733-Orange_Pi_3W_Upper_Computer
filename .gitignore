@@ -29,6 +29,8 @@ captures/
 *.vad.csv
 transcript*.json
 speakers*.json
+analysis*.json
+*.part.*
 *.npy
 *.npz
 
@@ -42,6 +44,7 @@ config.local.*
 *.log
 *.tmp
 *.pending
+audio.checkpoint
 .DS_Store
 Thumbs.db
 

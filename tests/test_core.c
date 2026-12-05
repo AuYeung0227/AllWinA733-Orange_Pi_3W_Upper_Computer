@@ -97,7 +97,7 @@ int main(int argc, char **argv)
     packet[2] = 1; /* 构造不支持的分片号。 */
     assert(0 > protocol_audio(packet, (size_t)size + 3, &sequence)); /* 不能误接受分片。 */
     packet[2] = 0; /* 恢复合法通知结构。 */
-    assert(0 == recording_start(&recording, argv[1])); /* 创建真实文件所有者线程。 */
+    assert(0 == recording_start(&recording, argv[1], RECORDING_DEFAULT_SEGMENT_SECONDS * (AUDIO_RATE / AUDIO_SAMPLES), 1)); /* 临时录像采用较低的测试余量，并保持默认换卷阈值。 */
     assert(0 > recording_post(recording, packet, AUDIO_PACKET_MAX + 1, mono, real)); /* 拒绝超长输入且不越界复制。 */
     for (i = 0; i < sizeof(order) / sizeof(order[0]); i++) { /* 顺序投递异常序列。 */
         packet[0] = (uint8_t)order[i]; /* 包号低字节。 */

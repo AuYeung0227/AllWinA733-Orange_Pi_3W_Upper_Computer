@@ -31,12 +31,13 @@ check_status()
 
 check_status 0 "help" "$@" --help
 grep -q -- '--check' "$output"
+grep -q -- '--min-free-mib=256' "$output"
 # 用 ASCII 八进制写出期望的 UTF-8，避免测试与源码同时被错误转码。
 help_prefix=$(printf '\347\224\250\346\263\225\357\274\232')
 LC_ALL=C grep -Fq -- "$help_prefix" "$output"
 check_status 0 "default help" "$@"
 check_status 0 "version" "$@" --version
-grep -q '0.1.0-m1' "$output"
+grep -q '0.4.0-m4' "$output"
 
 # 错误参数必须失败，不能静默执行或报告成功。
 check_status 2 "unknown option" "$@" --not-an-option
@@ -50,6 +51,27 @@ check_status 2 "zero scan duration" "$@" --scan --seconds=0
 check_status 2 "manual without connect" "$@" --manual
 check_status 2 "record directory without connect" "$@" --record-dir=records
 check_status 2 "duplicate duration" "$@" --scan --seconds=1 --seconds=2
+check_status 2 "pair without connect" "$@" --pair
+check_status 2 "capture change without connect" "$@" --capture=on
+check_status 2 "capture off with manual" "$@" --connect=02:00:00:00:00:01 --manual --capture=off
+check_status 2 "events without connect" "$@" --events
+check_status 2 "duplicate events" "$@" --connect=02:00:00:00:00:01 --events --events
+check_status 2 "events while disabling capture" "$@" --connect=02:00:00:00:00:01 --events --capture=off
+check_status 2 "segment limit without connect" "$@" --scan --segment-seconds=5
+check_status 2 "zero segment duration" "$@" --connect=02:00:00:00:00:01 --segment-seconds=0
+check_status 2 "duplicate segment duration" "$@" --connect=02:00:00:00:00:01 --segment-seconds=1 --segment-seconds=2
+check_status 2 "recover mode conflict" "$@" --recover --scan
+check_status 2 "recover has no BLE options" "$@" --recover --adapter=hci0
+check_status 2 "reserve without connect or recover" "$@" --check --min-free-mib=64
+check_status 2 "reserve not valid while scanning" "$@" --scan --min-free-mib=64
+check_status 2 "zero reserve" "$@" --recover --min-free-mib=0
+check_status 2 "negative reserve" "$@" --recover --min-free-mib=-1
+check_status 2 "reserve suffix" "$@" --recover --min-free-mib=64MiB
+check_status 2 "duplicate reserve" "$@" --recover --min-free-mib=64 --min-free-mib=128
+check_status 2 "reserve overflow" "$@" --recover --min-free-mib=4294967296
+check_status 0 "recover without old recordings" "$@" --recover "--record-dir=$test_dir/recover-absent"
+check_status 0 "recover with explicit reserve" "$@" --recover --min-free-mib=64 "--record-dir=$test_dir/recover-absent"
+[ ! -e "$test_dir/recover-absent" ]
 
 # 路径中的空格和分号必须保持普通参数；环境检查不能创建录音或修改文件。
 storage="$test_dir/space and ; literal"
