@@ -4,6 +4,15 @@
 
 > **M4 实屏联调版**位于 `codex/milestone-builds`。Orange Pi Zero 3W 已通过真实眼镜 BLE 收音、WAV 恢复、HDMI 中文面板和 USB 触摸点播。板端离线转写与匿名说话人标注已用公开普通话样本验证。实测数据及待验项目见[验证记录](docs/VALIDATION.md)。
 
+## 语音中枢下一阶段
+
+| 查阅内容 | 文档 |
+| --- | --- |
+| 20 秒双端声纹登记、人物编号、录后逐句对话的需求与判定 | [需求规格](docs/VOICE_HUB_REQUIREMENTS.md) |
+| 板上存储与内存、模型选型、CPU 和 A733 NPU 验证 | [技术设计](docs/VOICE_HUB_TECHNICAL.md) |
+| M5–M8 开发顺序、板测用例和版本核对 | [开发路线](docs/VOICE_HUB_ROADMAP.md) |
+| 交给眼镜固件开发者的 BLE 接口及交付要求 | [固件交接](docs/BLE_ENROLLMENT_HANDOFF.md) |
+
 ## 部署与开始
 
 先看 **[部署与更新指南](DEPLOYMENT.md)**，详细操作见 [板端说明](docs/BOARD_SETUP.md)。
