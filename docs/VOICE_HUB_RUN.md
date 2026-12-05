@@ -9,6 +9,7 @@
 ```sh
 ./build/smartglass_enroll ./Recordings "$EYE" probe
 ./build/smartglass_enroll ./Recordings "$EYE" 1 --prepare-abort
+./build/smartglass_enroll ./Recordings "$EYE" 1 --prepare-timeout
 ./build/smartglass_enroll ./Recordings "$EYE" 1
 ./build/smartglass_enroll ./Recordings "$EYE" recover
 ```
@@ -16,3 +17,21 @@
 默认保护已有槽位。命令末尾的 `--replace` 表示允许覆盖本次选择的一个槽位。登记编号、设备会话、槽位和文件目录保存在录音根下权限为 0700 的 `.voicehub`。眼镜已保存且板端包序、20 秒边界、解码帧数和文件大小核对通过后发布 `audio.wav`。提取成功后才能启用声纹。
 
 2026-12-05 在 Zero 3W 原生编译并运行登记测试。真实眼镜通过配对加密握手和协议 v1 能力查询，实际 ATT MTU 为 517，预约后取消得到终态。静音环境的 20 秒采集共收到连续 1000 包，Opus 解码产生 320000 个 16 kHz 单声道样本，眼镜同时报告 1000 帧。设备返回 −4（有效语音不足），程序正确拒绝登记。完整成功回执、缺包拒绝和重复恢复另用本地合成包测试。真人有效登记和扬声器回听留待现场验收。
+
+固件交接源码为 `codex/ble-dual-enrollment` 的 `4f67f29`。交接端烧写日志显示应用分区 1176704 字节并通过设备哈希校验。上位机会回读临时授权的撤销结果。
+
+## M6 板上声纹
+
+编译分析工具时安装 `libssl-dev libsqlite3-dev libonnxruntime-dev`，使用与 ONNX Runtime C 头文件相容的 Sherpa 运行库。开发机从作者的中文权重导出固定 3.2 秒 ONNX。板端选定一个模型，登记与查询共用同一 SHA-256 对应的模板。
+
+```sh
+make analysis SHERPA_DIR="$SHERPA_DIR"
+./build/smartglass_voice extract ./Recordings "$MODEL" "$ASR/silero_vad.onnx" "$SPEAKER/segmentation.int8.onnx" "$SPEAKER/campplus-zh-cn.onnx"
+./build/smartglass_voice status ./Recordings
+./build/smartglass_voice match ./Recordings "$MODEL" ./test.wav
+./build/smartglass_voice name ./Recordings 1 张三
+```
+
+使用本机合规测试样本，先用 4 人登记，另外 2 人作为陌生人，每人另取一段查询。B3 和 B6 均正确识别 4/4，并拒绝 2/2 陌生人。同人最低余弦分别为 0.600 和 0.707；不同人最高为 0.366 和 0.417。加载并提取单个 3.2 秒窗口的中位耗时分别为 1.29 和 3.50 秒，峰值 RSS 约 106 和 216 MiB。板上单独测试了 20 秒单人、静音及多人 WAV；分别得到一个 192 维模板和两条质量拒绝。上述数据用于初步选型，真实眼镜远近讲和不同噪声需独立测量。
+
+当前默认推荐中文 ReDimNet2-B6，B3 适合希望缩短处理时间的部署。CPU 参照使用完整浮点声纹图，SenseVoice 使用现有 INT8 权重。模型导出工具为 `tools/export_voiceprint.py`，上游代码及权重来自 [ReDimNet2 作者仓库](https://github.com/PalabraAI/redimnet2)。权重指纹可用 `sha256sum` 复核，B3 为 `23bd7c29428906d371902acc37431b9ab904beb82bfe15e6feb585f801403419`，B6 为 `91cd2d59955ae172b70bd766b351a81d16a501a8def3c5970078ffed20f6b0a8`。

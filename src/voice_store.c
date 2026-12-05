@@ -61,6 +61,7 @@ int voice_store_open(struct voice_store *s, const char *root)
         "CREATE UNIQUE INDEX IF NOT EXISTS device_session ON enrollment(device,boot,sess) WHERE sess IS NOT NULL AND sess<>0;"
         "CREATE TABLE IF NOT EXISTS slots(device TEXT,slot INTEGER,person INTEGER REFERENCES people(id),"
         "enroll INTEGER REFERENCES enrollment(id),PRIMARY KEY(device,slot));"
+        "CREATE TABLE IF NOT EXISTS rejected(enroll INTEGER REFERENCES enrollment(id),model TEXT NOT NULL,PRIMARY KEY(enroll,model));"
         "CREATE TABLE IF NOT EXISTS voices(enroll INTEGER REFERENCES enrollment(id),model TEXT NOT NULL,"
         "vector BLOB NOT NULL,PRIMARY KEY(enroll,model));")) /* 文件和数据结构可在重启后继续使用。 */
         goto fail; /* 建表失败不能开始登记。 */

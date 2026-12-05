@@ -34,7 +34,7 @@ static int take_vad(const SherpaOnnxVoiceActivityDetector *vad, struct analysis_
     return 0; /* 当前队列已读完。 */
 }
 
-static int find_speech(const struct analysis_options *options, const float *audio, int32_t samples,
+int analysis_find_speech(const struct analysis_options *options, const float *audio, int32_t samples,
                        struct analysis_span *spans, size_t *count, const volatile sig_atomic_t *interrupted)
 {
     SherpaOnnxVadModelConfig config = {0}; /* 从空配置开始明确设置 Silero 参数。 */
@@ -91,7 +91,7 @@ static int32_t sample_at(float seconds, int32_t last)
     return (int32_t)(position + 0.5); /* 舍入为最接近的实际样本。 */
 }
 
-static int find_turns(const struct analysis_options *options, const float *audio, int32_t samples,
+int analysis_find_turns(const struct analysis_options *options, const float *audio, int32_t samples,
                       struct analysis_turn *turns, size_t *count, const volatile sig_atomic_t *interrupted)
 {
     SherpaOnnxOfflineSpeakerDiarizationConfig config = {0}; /* Pyannote 分段和 CAM++ 聚类属于同一阶段。 */
@@ -244,13 +244,13 @@ int analysis_write_segments(FILE *out, const float *audio, int32_t samples,
     struct analysis_turn turns[ANALYSIS_MAX_TURNS]; /* 只保留可用于时间对齐的字段。 */
     size_t span_count = 0, turn_count = 0; /* 无可用语音时输出空数组。 */
 
-    if (0 > find_speech(options, audio, samples, spans, &span_count, interrupted)) { /* 第一步只启动小型语音检测模型。 */
+    if (0 > analysis_find_speech(options, audio, samples, spans, &span_count, interrupted)) { /* 第一步只启动小型语音检测模型。 */
         perror("Silero 语音分段"); /* 明确提示失败阶段。 */
         return -1; /* 上层清理临时文件。 */
     }
     if (!span_count) /* 静音录音可以给出成功的空结果。 */
         return 0; /* 静音无需启动两个重模型。 */
-    if (0 > find_turns(options, audio, samples, turns, &turn_count, interrupted)) { /* 第二步利用模型区分同一 WAV 中的声源。 */
+    if (0 > analysis_find_turns(options, audio, samples, turns, &turn_count, interrupted)) { /* 第二步利用模型区分同一 WAV 中的声源。 */
         perror("Pyannote/CAM++ 说话人分段"); /* 报告具体模型阶段及系统原因。 */
         return -1; /* 不把失败当作说话人未知。 */
     }

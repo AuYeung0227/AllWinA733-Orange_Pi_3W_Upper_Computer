@@ -19,5 +19,9 @@ int analysis_write_segments(FILE *out, const float *audio, int32_t samples,
                             const struct analysis_options *options,
                             const volatile sig_atomic_t *interrupted); /* 依次运行语音模型，写出 JSON 数组正文。 */
 const char *analysis_runtime_version(void); /* 读取当前实际加载的模型运行库版本。 */
+int analysis_find_speech(const struct analysis_options *options,const float *audio,int32_t n,
+                         struct analysis_span *spans,size_t *count,const volatile sig_atomic_t *stop); /* 取得有效语音时间段。 */
+int analysis_find_turns(const struct analysis_options *options,const float *audio,int32_t n,
+                        struct analysis_turn *turns,size_t *count,const volatile sig_atomic_t *stop); /* 拒绝多人登记并标注普通录音。 */
 
 #endif

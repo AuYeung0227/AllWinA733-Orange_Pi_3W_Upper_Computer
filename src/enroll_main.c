@@ -140,6 +140,16 @@ static int enroll(struct voice_store *s,struct ble_link *b,const char *device,in
         goto out; /* 准备超时会自动释放，尚未启动。 */
     q[0]=0x14; /* 以下出错时可用同一请求体取消准备。 */
     enroll_put(q+7,id); /* 后续命令使用会话号。 */
+    if (cancel_only==2) { /* 让固件自己结束未确认的预约。 */
+        struct timespec expiry={.tv_sec=2,.tv_nsec=300000000L}; /* 超过 v1 的两秒预约期。 */
+        nanosleep(&expiry,NULL); /* 等待期间不启动麦克风。 */
+        q[0]=0x13; /* 读取同一预约的终态。 */
+        if (!exchange(b,&seq,q,11,snap,50) && snapshot_ok(snap,boot,id,host,slot) && snap[1]==4 && (int16_t)(snap[20]|snap[21]<<8)==-11) { /* 确认设备明确返回超时。 */
+            terminal=1; /* 保留真实业务码。 */
+            ret=0; /* 此诊断用例预期超时。 */
+        }
+        goto out; /* 不发送唤醒命令。 */
+    }
     if (cancel_only) { /* 验证控制链而不采一段实际声音。 */
         if (!exchange(b,&seq,q,11,snap,50) && snapshot_ok(snap,boot,id,host,slot) && snap[1]==4 && snap[20]==2 && !snap[21])
             ret=0; /* 已核验准备后取消时的终态。 */
@@ -173,8 +183,10 @@ static int enroll(struct voice_store *s,struct ble_link *b,const char *device,in
 out:
     if (started) /* 确认命令失败也要持久化已收包信息。 */
         enroll_capture_stop(&capture,dir); /* 样本是否合格由 finish 再核对。 */
-    if (terminal) /* 已取得对应设备的持久化结果。 */
-        ret=finish(s,key,dir,snap); /* 发布或保留未启用状态。 */
+    if (terminal && cancel_only==2) /* 超时诊断已确认零音频，单独核验数据库提交。 */
+        ret=voice_enroll_receipt(s,key,boot,id,-11,0,0); /* 业务超时是预期，写盘失败仍返回失败。 */
+    else if (terminal) /* 有对应设备终态才核验样本。 */
+        ret=finish(s,key,dir,snap); /* 真实登记或有证据的拒绝。 */
     else if (key) /* 未到达有证据的终态。 */
         voice_enroll_receipt(s,key,id ? enroll_word(caps+8) : 0,id,ret==0 ? 2 : -100,confirmed ? -1 : 0,0); /* 保存不确定性并保护旧槽映射。 */
     if (dir>=0) /* 目录描述符成功打开才关闭。 */
@@ -198,6 +210,8 @@ int main(int argc,char **argv)
     for (int i=4;i<argc;i++) { /* 显式解析可选的替换和复录选择。 */
         if (!strcmp(argv[i],"--replace")) /* 操作者允许覆盖此槽。 */
             replace=1; /* 其余槽位不受影响。 */
+        else if (!strcmp(argv[i],"--prepare-timeout")) /* 实测预约超时。 */
+            cancel=2; /* 只查询同一预约的终态。 */
         else if (!strcmp(argv[i],"--prepare-abort")) /* 无声音的准备和取消测试。 */
             cancel=1; /* 只验证状态机。 */
         else { /* 已有人物编号必须是完整非负十进制数。 */
@@ -219,8 +233,18 @@ int main(int argc,char **argv)
         goto out; /* 未获得连接。 */
     if (!stopped) /* 重新发现可改善旧 BlueZ 缓存而导致的连接中止。 */
         (void)ble_scan(&link,3,&stopped); /* 只扫描，不会开始录音。 */
-    if (!ble_connect(&link,argv[2],0,slot>0 ? 1 : -1,&stopped)) /* 已配对设备执行加密握手后取得实际 MTU。 */
-        ret=enroll(&store,&link,argv[2],slot,person,replace,cancel) ? 1 : 0; /* 仅登记时明确开启当次采集许可。 */
+    if (!ble_connect(&link,argv[2],0,-1,&stopped)) { /* 建立加密订阅并读取原许可。 */
+        uint16_t request=10; /* 与登记业务的请求号分开。 */
+        uint8_t grant[4]={0x0b,0,0,1}, policy[2]; /* 设置许可并核对回执。 */
+        int temporary=slot>0 && !link.capture_allowed; /* 仅恢复本进程临时改变的许可。 */
+        if (!temporary || (!exchange(&link,&request,grant,4,policy,2) && policy[0]==1)) /* 确认允许后才启动登记。 */
+            ret=enroll(&store,&link,argv[2],slot,person,replace,cancel) ? 1 : 0; /* 收集本次终态。 */
+        if (temporary) { /* 写应答丢失时也尝试恢复。 */
+            grant[3]=0; /* 撤销本次临时采集授权。 */
+            if (exchange(&link,&request,grant,4,policy,2) || policy[0]!=0) ret=1; /* 未确认撤销必须报告。 */
+            else puts("登记结束，已核对撤销本次采集许可。"); /* 有真实回执才显示。 */
+        }
+    }
     ble_close(&link); /* 只回收本次拥有的连接和订阅。 */
 out:
     if (lock>=0) /* 初始打开可能失败。 */
