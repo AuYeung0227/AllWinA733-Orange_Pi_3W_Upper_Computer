@@ -7,6 +7,9 @@ import onnx
 from onnx import TensorProto, helper, numpy_helper
 
 
+# 作用  从转写网络提取整句运行的 CPU 词表子图。
+# 输入  已加载的 ONNX 模型与输出路径。
+# 输出  校验并保存词表 ONNX 文件。
 def export_cpu_ctc(model, output):
     """从原 INT8 图保留激活量化、矩阵乘法和偏置，一次返回整句的词号。"""
     boundary = "/encoder/tp_norm/Add_1_output_0"
@@ -37,6 +40,9 @@ def export_cpu_ctc(model, output):
     onnx.save(head, str(output))
 
 
+# 作用  从转写模型导出指定边界以前的子图。
+# 输入  命令行给定的模型、输出及可选的编码或词表设置。
+# 输出  写出经校验的前段模型，按选项另存 CPU 词表。
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("model", type=Path)

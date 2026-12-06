@@ -2,9 +2,9 @@ name: C checks
 
 on:
   push:
-    paths: ['src/**', 'include/**', 'tests/**', 'Makefile', 'Makefile.analysis', '.gitattributes', '.github/workflows/c-checks.yml']
+    paths: ['src/**', 'spa/**', 'include/**', 'test/**', 'build-aux/**', 'Makefile*', 'meson.build', 'meson_options.txt', '.gitattributes', '.github/workflows/c-checks.yml']
   pull_request:
-    paths: ['src/**', 'include/**', 'tests/**', 'Makefile', 'Makefile.analysis', '.gitattributes', '.github/workflows/c-checks.yml']
+    paths: ['src/**', 'spa/**', 'include/**', 'test/**', 'build-aux/**', 'Makefile*', 'meson.build', 'meson_options.txt', '.gitattributes', '.github/workflows/c-checks.yml']
   workflow_dispatch:
 
 permissions:
@@ -28,9 +28,14 @@ jobs:
       - name: Install C dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libdbus-1-dev libopus-dev dbus libdrm-dev libfreetype-dev libasound2-dev libjson-c-dev libsqlite3-dev libssl-dev fonts-wqy-zenhei
+          sudo apt-get install -y build-essential pkg-config meson ninja-build libdbus-1-dev libopus-dev dbus libdrm-dev libfreetype-dev libasound2-dev libjson-c-dev libsqlite3-dev libssl-dev fonts-wqy-zenhei
       - name: Build and run behavior tests
         run: make check check-screen check-analysis CFLAGS="-std=c11 -O2 -Werror"
+      - name: Build and test the layered Meson entry points
+        run: |
+          meson setup build/meson -Dscreen=enabled -Dexamples=true -Dwerror=true
+          meson compile -C build/meson
+          meson test -C build/meson --print-errorlogs
       - name: Address and undefined behavior checks
         run: >-
           make check check-screen check-analysis BUILD_DIR=build/sanitize

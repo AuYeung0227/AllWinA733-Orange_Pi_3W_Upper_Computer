@@ -1,0 +1,7 @@
+option('screen', type: 'feature', value: 'auto', description: '构建 DRM、fbdev、触摸及 ALSA 屏幕程序')
+option('screen_font', type: 'string', value: '/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc', description: '面板预览回归使用的中文字库')
+option('sherpa_dir', type: 'string', value: '', description: 'Sherpa ONNX 包的绝对路径，包含 include 和 lib，提供后构建三个分析入口')
+option('ort_include_dir', type: 'string', value: '', description: '直接包含 onnxruntime_c_api.h 的绝对目录')
+option('vip_dir', type: 'string', value: '', description: '含 inc、libNBGlinker.so 和 libVIPhal.so 的板端 VIPLite SDK 绝对目录')
+option('tests', type: 'boolean', value: true, description: '构建并登记回归测试')
+option('examples', type: 'boolean', value: false, description: '构建只读 WAV 示例')

@@ -7,6 +7,9 @@ import onnx
 from onnx import TensorProto, helper, numpy_helper
 
 
+# 作用  提取声纹或转写模型的末端投影。
+# 输入  命令行指定模型类型、模型、输出和可选前缀路径。
+# 输出  写出独立投影，可另存移除投影的前段网络。
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("kind", choices=("speaker", "asr"))

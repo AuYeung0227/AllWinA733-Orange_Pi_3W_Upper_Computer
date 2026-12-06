@@ -1,7 +1,2 @@
-#ifndef ENV_CHECK_H
-#define ENV_CHECK_H
-
-/* 只读检查 Linux 环境，返回 0 表示基础信息查询完成，-1 表示查询失败。 */
-int env_check(const char *storage_path);
-
-#endif
+/* 旧版 include 路径。接口声明见下列头文件。 */
+#include "../src/smartglass/env_check.h"

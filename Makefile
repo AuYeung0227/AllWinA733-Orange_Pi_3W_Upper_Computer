@@ -1,15 +1,20 @@
 .DEFAULT_GOAL := all
 .DELETE_ON_ERROR:
+include build-aux/sources.mk
 
 CC ?= cc
 PKG_CONFIG ?= pkg-config
 BUILD_DIR ?= build
 TARGET := $(BUILD_DIR)/smartglass_upper
 SCREEN_TARGET := $(BUILD_DIR)/smartglass_screen
-SCREEN_OBJECTS := $(addprefix $(BUILD_DIR)/,screen_main.o screen_fb.o screen_drm.o screen_panel.o screen_archive.o wav_layout.o screen_touch.o screen_receiver.o screen_playback.o screen_enroll.o screen_dialogue.o)
-SOURCES := src/main.c src/env_check.c src/protocol.c src/recording.c src/ble.c src/archive.c
-OBJECTS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
-CORE_OBJECTS := $(BUILD_DIR)/protocol.o $(BUILD_DIR)/recording.o $(BUILD_DIR)/archive.o
+# 使用与源码相同的对象子目录，升级时无需读取旧版扁平目录的 .d。
+objects = $(patsubst %.c,$(BUILD_DIR)/obj/%.o,$(1))
+SOURCES := $(RECEIVER_MAIN) $(ENV_CHECK) $(PROTOCOL) $(RECORDING) $(BLUEZ) $(ARCHIVE)
+OBJECTS := $(call objects,$(SOURCES))
+CORE_OBJECTS := $(call objects,$(PROTOCOL) $(RECORDING) $(ARCHIVE))
+SCREEN_SOURCES := $(SCREEN_MAIN) $(SCREEN_FB) $(SCREEN_DRM) $(SCREEN_PANEL) $(SCREEN_ARCHIVE) $(WAV_LAYOUT) $(SCREEN_TOUCH) $(SCREEN_RECEIVER) $(SCREEN_PLAYBACK) $(SCREEN_ENROLL) $(SCREEN_DIALOGUE)
+SCREEN_OBJECTS := $(call objects,$(SCREEN_SOURCES))
+LAYOUT_CPPFLAGS := $(addprefix -I,$(HEADER_DIRS))
 PACKAGES := dbus-1 opus
 CPPFLAGS += -D_POSIX_C_SOURCE=200809L -Iinclude
 APP_CPPFLAGS = $(shell $(PKG_CONFIG) --cflags $(PACKAGES))
@@ -24,16 +29,16 @@ CFLAGS ?= -std=c11 -O2
 WARNINGS := -Wall -Wextra -Wpedantic -Wformat=2 -Wshadow
 LDLIBS += $(shell $(PKG_CONFIG) --libs $(PACKAGES)) -pthread
 
-.PHONY: all screen analysis check check-screen check-analysis clean dependencies
+.PHONY: all examples screen analysis check check-screen check-analysis clean dependencies
 
 ENROLL_TARGET := $(BUILD_DIR)/smartglass_enroll
-ENROLL_OBJECTS := $(BUILD_DIR)/enroll_main.o $(BUILD_DIR)/enroll_capture.o $(BUILD_DIR)/voice_store.o
+ENROLL_OBJECTS := $(call objects,$(ENROLL_MAIN) $(ENROLL_CAPTURE) $(VOICE_STORE))
 SQLITE_LIBS ?= -lsqlite3
 JSON_LIBS ?= -ljson-c
 
 all: $(TARGET) $(ENROLL_TARGET)
 
-$(ENROLL_TARGET): $(ENROLL_OBJECTS) $(CORE_OBJECTS) $(BUILD_DIR)/ble.o
+$(ENROLL_TARGET): $(ENROLL_OBJECTS) $(CORE_OBJECTS) $(call objects,$(BLUEZ))
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) $(SQLITE_LIBS) -o "$@"
 
 screen: $(SCREEN_TARGET) $(ENROLL_TARGET)
@@ -47,15 +52,15 @@ dependencies:
 $(TARGET): $(OBJECTS)
 	$(CC) $(LDFLAGS) $(OBJECTS) $(LDLIBS) -o "$@"
 
-$(BUILD_DIR)/%.o: src/%.c | $(BUILD_DIR) dependencies
-	$(CC) $(CPPFLAGS) $(APP_CPPFLAGS) $(CFLAGS) $(WARNINGS) -MMD -MP -c "$<" -o "$@"
+$(OBJECTS) $(ENROLL_OBJECTS): | dependencies
+$(OBJECTS) $(ENROLL_OBJECTS): private LIB_CPPFLAGS += $(APP_CPPFLAGS)
+$(call objects,$(SCREEN_DRM)): private LIB_CPPFLAGS += $(DRM_CPPFLAGS)
+$(call objects,$(SCREEN_PANEL)): private LIB_CPPFLAGS += $(FT_CPPFLAGS)
+$(call objects,$(SCREEN_PLAYBACK)): private LIB_CPPFLAGS += $(ALSA_CPPFLAGS)
 
-$(SCREEN_OBJECTS): $(BUILD_DIR)/%.o: src/%.c | $(BUILD_DIR)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -MMD -MP -c "$<" -o "$@"
-
-$(BUILD_DIR)/screen_drm.o: CPPFLAGS += $(DRM_CPPFLAGS)
-$(BUILD_DIR)/screen_panel.o: CPPFLAGS += $(FT_CPPFLAGS)
-$(BUILD_DIR)/screen_playback.o: CPPFLAGS += $(ALSA_CPPFLAGS)
+$(BUILD_DIR)/obj/%.o: %.c build-aux/sources.mk
+	@mkdir -p "$(@D)"
+	$(CC) $(CPPFLAGS) $(LAYOUT_CPPFLAGS) $(LIB_CPPFLAGS) $(CFLAGS) $(WARNINGS) -MMD -MP -c "$<" -o "$@"
 
 $(SCREEN_TARGET): $(SCREEN_OBJECTS)
 	$(CC) $(LDFLAGS) $(SCREEN_OBJECTS) $(DRM_LDLIBS) $(FT_LDLIBS) $(ALSA_LDLIBS) $(SQLITE_LIBS) $(JSON_LIBS) -lutil -o "$@"
@@ -63,46 +68,54 @@ $(SCREEN_TARGET): $(SCREEN_OBJECTS)
 $(BUILD_DIR):
 	mkdir -p "$@"
 
-$(BUILD_DIR)/test_core: tests/test_core.c $(CORE_OBJECTS)
-	$(CC) $(CPPFLAGS) $(APP_CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) "$<" $(CORE_OBJECTS) $(LDLIBS) -o "$@"
+$(BUILD_DIR)/test_core: test/test_core.c $(CORE_OBJECTS)
+	$(CC) $(CPPFLAGS) $(LAYOUT_CPPFLAGS) $(APP_CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) "$<" $(CORE_OBJECTS) $(LDLIBS) -o "$@"
 
-$(BUILD_DIR)/test_archive: tests/test_archive.c $(CORE_OBJECTS)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) -Wl,--wrap=fstatvfs "$<" $(CORE_OBJECTS) $(LDLIBS) -o "$@"
+$(BUILD_DIR)/test_archive: test/test_archive.c $(CORE_OBJECTS)
+	$(CC) $(CPPFLAGS) $(LAYOUT_CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) -Wl,--wrap=fstatvfs "$<" $(CORE_OBJECTS) $(LDLIBS) -o "$@"
 
-$(BUILD_DIR)/fake_bluez: tests/fake_bluez.c
-	$(CC) $(CPPFLAGS) $(APP_CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) "$<" $(LDLIBS) -o "$@"
+$(BUILD_DIR)/fake_bluez: test/fake_bluez.c | $(BUILD_DIR)
+	$(CC) $(CPPFLAGS) $(LAYOUT_CPPFLAGS) $(APP_CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) "$<" $(LDLIBS) -o "$@"
 
-$(BUILD_DIR)/test_screen: tests/test_screen.c $(BUILD_DIR)/screen_fb.o
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) -Wl,--wrap=ioctl "$<" "$(BUILD_DIR)/screen_fb.o" -o "$@"
+$(BUILD_DIR)/test_screen: test/test_screen.c $(call objects,$(SCREEN_FB))
+	$(CC) $(CPPFLAGS) $(LAYOUT_CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) -Wl,--wrap=ioctl "$<" "$(call objects,$(SCREEN_FB))" -o "$@"
 
-$(BUILD_DIR)/test_screen_touch: tests/test_screen_touch.c $(BUILD_DIR)/screen_touch.o
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) "$<" "$(BUILD_DIR)/screen_touch.o" -o "$@"
+$(BUILD_DIR)/test_screen_touch: test/test_screen_touch.c $(call objects,$(SCREEN_TOUCH))
+	$(CC) $(CPPFLAGS) $(LAYOUT_CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) "$<" "$(call objects,$(SCREEN_TOUCH))" -o "$@"
 
-$(BUILD_DIR)/test_screen_receiver: tests/test_screen_receiver.c $(BUILD_DIR)/screen_receiver.o
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) "$<" "$(BUILD_DIR)/screen_receiver.o" -lutil -o "$@"
+$(BUILD_DIR)/test_screen_receiver: test/test_screen_receiver.c $(call objects,$(SCREEN_RECEIVER))
+	$(CC) $(CPPFLAGS) $(LAYOUT_CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) "$<" "$(call objects,$(SCREEN_RECEIVER))" -lutil -o "$@"
 
-$(BUILD_DIR)/test_screen_playback: tests/test_screen_playback.c $(BUILD_DIR)/screen_archive.o $(BUILD_DIR)/screen_playback.o $(BUILD_DIR)/wav_layout.o $(BUILD_DIR)/screen_dialogue.o
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) "$<" "$(BUILD_DIR)/screen_archive.o" "$(BUILD_DIR)/wav_layout.o" "$(BUILD_DIR)/screen_playback.o" "$(BUILD_DIR)/screen_dialogue.o" $(SQLITE_LIBS) $(JSON_LIBS) $(ALSA_LDLIBS) -o "$@"
+$(BUILD_DIR)/test_screen_playback: test/test_screen_playback.c $(call objects,$(SCREEN_ARCHIVE)) $(call objects,$(SCREEN_PLAYBACK)) $(call objects,$(WAV_LAYOUT)) $(call objects,$(SCREEN_DIALOGUE))
+	$(CC) $(CPPFLAGS) $(LAYOUT_CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) "$<" "$(call objects,$(SCREEN_ARCHIVE))" "$(call objects,$(WAV_LAYOUT))" "$(call objects,$(SCREEN_PLAYBACK))" "$(call objects,$(SCREEN_DIALOGUE))" $(SQLITE_LIBS) $(JSON_LIBS) $(ALSA_LDLIBS) -o "$@"
 
-$(BUILD_DIR)/test_enrollment: tests/test_enrollment.c $(BUILD_DIR)/enroll_capture.o $(BUILD_DIR)/voice_store.o $(CORE_OBJECTS)
-	$(CC) $(CPPFLAGS) $(APP_CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) $^ $(LDLIBS) $(SQLITE_LIBS) -o "$@"
+$(BUILD_DIR)/test_enrollment: test/test_enrollment.c $(call objects,$(ENROLL_CAPTURE)) $(call objects,$(VOICE_STORE)) $(CORE_OBJECTS)
+	$(CC) $(CPPFLAGS) $(LAYOUT_CPPFLAGS) $(APP_CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) $^ $(LDLIBS) $(SQLITE_LIBS) -o "$@"
 
 check: $(TARGET) $(BUILD_DIR)/test_core $(BUILD_DIR)/test_archive $(BUILD_DIR)/fake_bluez $(ENROLL_TARGET) $(BUILD_DIR)/test_enrollment
-	sh tests/test_core.sh "./$(BUILD_DIR)/test_enrollment"
-	sh tests/test_cli.sh "./$(TARGET)"
-	sh tests/test_core.sh "./$(BUILD_DIR)/test_core"
-	sh tests/test_core.sh "./$(BUILD_DIR)/test_archive"
-	dbus-run-session -- sh tests/test_ble.sh "./$(TARGET)" "./$(BUILD_DIR)/fake_bluez"
+	sh test/test_core.sh "$(BUILD_DIR)/test_enrollment"
+	sh test/test_cli.sh "$(TARGET)"
+	sh test/test_core.sh "$(BUILD_DIR)/test_core"
+	sh test/test_core.sh "$(BUILD_DIR)/test_archive"
+	dbus-run-session -- sh test/test_ble.sh "$(TARGET)" "$(BUILD_DIR)/fake_bluez"
 
 check-screen: $(SCREEN_TARGET) $(TARGET) $(BUILD_DIR)/fake_bluez $(BUILD_DIR)/test_screen $(BUILD_DIR)/test_screen_touch $(BUILD_DIR)/test_screen_receiver $(BUILD_DIR)/test_screen_playback
-	"./$(SCREEN_TARGET)" --help >/dev/null
-	"./$(BUILD_DIR)/test_screen"
-	"./$(BUILD_DIR)/test_screen_touch"
-	"./$(BUILD_DIR)/test_screen_receiver"
-	dbus-run-session -- sh tests/test_screen_live.sh "./$(BUILD_DIR)/test_screen_receiver" "./$(TARGET)" "./$(BUILD_DIR)/fake_bluez"
-	sh tests/test_screen_panel.sh "./$(SCREEN_TARGET)" "$(SCREEN_FONT)" "./$(BUILD_DIR)/test_screen_playback"
+	"$(SCREEN_TARGET)" --help >/dev/null
+	"$(BUILD_DIR)/test_screen"
+	"$(BUILD_DIR)/test_screen_touch"
+	"$(BUILD_DIR)/test_screen_receiver"
+	dbus-run-session -- sh test/test_screen_live.sh "$(BUILD_DIR)/test_screen_receiver" "$(TARGET)" "$(BUILD_DIR)/fake_bluez"
+	sh test/test_screen_panel.sh "$(SCREEN_TARGET)" "$(SCREEN_FONT)" "$(BUILD_DIR)/test_screen_playback"
 
+examples: $(BUILD_DIR)/wav_info
+
+$(BUILD_DIR)/wav_info: $(WAV_EXAMPLE) $(call objects,$(WAV_LAYOUT)) | $(BUILD_DIR)
+	$(CC) $(CPPFLAGS) $(LAYOUT_CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) $^ -o "$@"
+
+# make clean 也能清除迁移前由本项目生成的同名对象与依赖文件。
+LEGACY_OBJECTS := $(addprefix $(BUILD_DIR)/,$(notdir $(sort $(OBJECTS) $(ENROLL_OBJECTS) $(SCREEN_OBJECTS))))
 clean:
+	rm -f -- $(LEGACY_OBJECTS) $(LEGACY_OBJECTS:.o=.d) "$(BUILD_DIR)/wav_info"
 	rm -f -- "$(BUILD_DIR)/test_enrollment" "$(BUILD_DIR)/libsmartglass_vip.so"
 	rm -f -- $(ENROLL_OBJECTS) $(ENROLL_OBJECTS:.o=.d) "$(ENROLL_TARGET)"
 	rm -f -- $(OBJECTS) $(OBJECTS:.o=.d) "$(TARGET)" "$(BUILD_DIR)/test_core" "$(BUILD_DIR)/test_archive" "$(BUILD_DIR)/fake_bluez"

@@ -2,24 +2,26 @@
 
 面向 **Orange Pi Zero 3W / Allwinner A733** 的智能眼镜 **Linux 用户态 C 上位机**。
 
-> **当前板测版本为 M8。** 香橙派通过 BLE 接收眼镜音频，在本机做人物比对和普通话转写，触屏支持查看对话和逐句回听。中文 ReDimNet2-B6 和 SenseVoice-Small 都已在 A733 上运行部分训练层。真人双端登记与当前眼镜 SD 故障的验收状态见[板端运行记录](docs/VOICE_HUB_RUN.md)。
+> **当前板测版本为 M8。** 香橙派通过 BLE 接收眼镜音频，在本机做人物比对和普通话转写，触屏支持查看对话和逐句回听。中文 ReDimNet2-B6 和 SenseVoice-Small 都已在 A733 上运行部分训练层。真人双端登记与当前眼镜 SD 故障的验收状态见[板端运行记录](doc/VOICE_HUB_RUN.md)。
+
+从代码入手可以先看[分层目录、阅读顺序与取舍](doc/CODE_GUIDE.md)。屏幕点击后的回听由 [ALSA 播放后端](spa/plugins/alsa/screen_playback.c)执行。
 
 ## 语音中枢
 
-新版增加 BLE 声纹登记、板端 B3/B6 人物识别与录后自动中文对话页。部署、各阶段实测数据和现场待验项见[语音中枢运行说明](docs/VOICE_HUB_RUN.md)。
+新版增加 BLE 声纹登记、板端 B3/B6 人物识别与录后自动中文对话页。部署、各阶段实测数据和现场待验项见[语音中枢运行说明](doc/VOICE_HUB_RUN.md)。
 
 | 查阅内容 | 文档 |
 | --- | --- |
-| 20 秒双端声纹登记、人物编号、录后逐句对话的需求与判定 | [需求规格](docs/VOICE_HUB_REQUIREMENTS.md) |
-| 板上存储与内存、模型选型、CPU 和 A733 NPU 验证 | [技术设计](docs/VOICE_HUB_TECHNICAL.md) |
-| M5–M8 开发顺序、板测用例和版本核对 | [开发路线](docs/VOICE_HUB_ROADMAP.md) |
-| 两个模型的实际 CPU/NPU 分工、构建、安装与资源实测 | [A733 模型部署](docs/A733_VOICE_NPU.md) |
-| 登记、人物比对和转写分别切回 CPU 的板测方法与耗时 | [分阶段性能对照](docs/A733_INFERENCE_PROFILE.md) |
-| 交给眼镜固件开发者的 BLE 接口及交付要求 | [固件交接](docs/BLE_ENROLLMENT_HANDOFF.md) |
+| 20 秒双端声纹登记、人物编号、录后逐句对话的需求与判定 | [需求规格](doc/VOICE_HUB_REQUIREMENTS.md) |
+| 板上存储与内存、模型选型、CPU 和 A733 NPU 验证 | [技术设计](doc/VOICE_HUB_TECHNICAL.md) |
+| M5–M8 开发顺序、板测用例和版本核对 | [开发路线](doc/VOICE_HUB_ROADMAP.md) |
+| 两个模型的实际 CPU/NPU 分工、构建、安装与资源实测 | [A733 模型部署](doc/A733_VOICE_NPU.md) |
+| 登记、人物比对和转写分别切回 CPU 的板测方法与耗时 | [分阶段性能对照](doc/A733_INFERENCE_PROFILE.md) |
+| 交给眼镜固件开发者的 BLE 接口及交付要求 | [固件交接](doc/BLE_ENROLLMENT_HANDOFF.md) |
 
 ## 部署与开始
 
-先看 **[部署与更新指南](DEPLOYMENT.md)**，详细操作见 [板端说明](docs/BOARD_SETUP.md)。
+先看 **[部署与更新指南](DEPLOYMENT.md)**，详细操作见 [板端说明](doc/BOARD_SETUP.md)。
 
 M0 用户请先安装本阶段新增依赖，再更新、编译：
 
@@ -47,7 +49,7 @@ make check
 - 高速通知只复制入队，写盘和解码在后台线程；控制应答异步等待。
 - 不使用 Python、PySide6 或 C++ 应用框架。BlueZ/Opus 是需求所需的官方接口扩展，不冒称为教材原例程。
 
-编写约束见 [AGENTS.md](AGENTS.md)，阅读顺序见 [代码导读](docs/CODE_GUIDE.md)。
+编写约束见 [AGENTS.md](AGENTS.md)，阅读顺序见 [代码导读](doc/CODE_GUIDE.md)。
 
 ## 录音数据
 
@@ -64,7 +66,7 @@ WAV 正式完成前使用 audio.wav.pending。原始包先写入，解码错误�
 
 连续接收默认每 30 分钟有效音频换卷。可用 `--segment-seconds` 调整上限。正常换卷在 `metadata.json` 中记录 `segment_limit`，每卷各有 WAV、原始包和元数据。
 
-日期使用板子本地时区，文件名时间取决于板子校时。中断片段可以用 `--recover` 恢复经过检查点验证的 PCM 前缀。可选择启用用户服务，使用既有配对连接接收。 [M2 归档与部署](docs/M2.md)
+日期使用板子本地时区，文件名时间取决于板子校时。中断片段可以用 `--recover` 恢复经过检查点验证的 PCM 前缀。可选择启用用户服务，使用既有配对连接接收。 [M2 归档与部署](doc/M2.md)
 
 接收和恢复默认给录音分区保留 256 MiB，可用 `--min-free-mib` 调整。WAV 每小时约 115.2 MB，原始包、日志、恢复副本和模型权重另计。
 
@@ -89,12 +91,12 @@ WAV 正式完成前使用 audio.wav.pending。原始包先写入，解码错误�
 ## 文档与验证
 
 - [开发计划](DEVELOPMENT_PLAN.md)
-- [阶段版本和验收记录](docs/MILESTONES.md)
-- [香橙派统一验收](docs/ACCEPTANCE.md)
-- [离线语音分析](docs/ANALYSIS.md)
-- [M1 实现、资源所有权与限制](docs/M1.md)
-- [验证记录](docs/VALIDATION.md)
-- [来源与依赖核查](docs/PROVENANCE.md)
+- [阶段版本和验收记录](doc/MILESTONES.md)
+- [香橙派统一验收](doc/ACCEPTANCE.md)
+- [离线语音分析](doc/ANALYSIS.md)
+- [M1 实现、资源所有权与限制](doc/M1.md)
+- [验证记录](doc/VALIDATION.md)
+- [来源与依赖核查](doc/PROVENANCE.md)
 
 M0/M1 基础源码独立编写，不复制上游私有历史或教材源码。录音、转写、声纹和凭据不作为源码提交。协议兼容性参考 [原 Smart-Glass](https://github.com/AuYeung0227/Smart-Glass) 的 main / 42c9080a8c4ccf6db3defdbb4e4b4b8f4c5b37b6。
 

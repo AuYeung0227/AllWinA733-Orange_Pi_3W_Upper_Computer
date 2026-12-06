@@ -1,12 +1,14 @@
+include build-aux/sources.mk
+LAYOUT_CPPFLAGS := $(addprefix -I,$(HEADER_DIRS))
 CC ?= cc
 BUILD_DIR ?= build
 SHERPA_DIR ?=
 CPPFLAGS += -D_POSIX_C_SOURCE=200809L -Iinclude
 CFLAGS ?= -std=c11 -O2
 WARNINGS := -Wall -Wextra -Wpedantic -Wformat=2 -Wshadow
-ANALYSIS_HEADERS := include/analysis_core.h include/analysis_models.h include/asr_features.h include/asr_hybrid.h include/voice_npu.h include/wav_layout.h
-ANALYSIS_SOURCES := src/analysis_main.c src/analysis_core.c src/wav_layout.c src/analysis_models.c
-VOICE_SOURCES := src/voice_gallery.c src/voice_embed.c src/voice_store.c src/dialogue.c src/voice_npu.c src/asr_hybrid.c src/asr_features.c
+ANALYSIS_HEADERS := $(foreach dir,$(HEADER_DIRS),$(wildcard $(dir)/*.h)) build-aux/sources.mk
+ANALYSIS_SOURCES := $(ANALYSIS_MAIN) $(ANALYSIS_CORE) $(WAV_LAYOUT) $(ANALYSIS_MODELS)
+VOICE_SOURCES := $(VOICE_GALLERY) $(VOICE_EMBED) $(VOICE_STORE) $(DIALOGUE) $(VOICE_NPU) $(ASR_HYBRID) $(ASR_FEATURES)
 ORT_CFLAGS ?= $(shell pkg-config --cflags libonnxruntime 2>/dev/null || pkg-config --cflags onnxruntime 2>/dev/null || echo -I/usr/include/onnxruntime)
 SQLITE_LIBS ?= -lsqlite3
 FFT_LIBS ?= -lfftw3f
@@ -24,24 +26,24 @@ analysis-deps:
 $(BUILD_DIR):
 	mkdir -p "$@"
 
-$(BUILD_DIR)/smartglass_analyze: $(ANALYSIS_SOURCES) $(ANALYSIS_HEADERS) $(VOICE_SOURCES) include/voice_gallery.h include/voice_embed.h include/voice_store.h $(wildcard $(SHERPA_HEADER) $(SHERPA_LIB)) | $(BUILD_DIR) analysis-deps
-	$(CC) $(CPPFLAGS) $(ORT_CFLAGS) -isystem "$(SHERPA_DIR)/include" $(CFLAGS) $(WARNINGS) $(LDFLAGS) $(ANALYSIS_SOURCES) $(VOICE_SOURCES) $(VOICE_LIBS) -o "$@"
+$(BUILD_DIR)/smartglass_analyze: $(ANALYSIS_SOURCES) $(ANALYSIS_HEADERS) $(VOICE_SOURCES) $(wildcard $(SHERPA_HEADER) $(SHERPA_LIB)) | $(BUILD_DIR) analysis-deps
+	$(CC) $(CPPFLAGS) $(LAYOUT_CPPFLAGS) $(ORT_CFLAGS) -isystem "$(SHERPA_DIR)/include" $(CFLAGS) $(WARNINGS) $(LDFLAGS) $(ANALYSIS_SOURCES) $(VOICE_SOURCES) $(VOICE_LIBS) -o "$@"
 
-$(BUILD_DIR)/smartglass_voice: src/voice_main.c src/analysis_core.c src/wav_layout.c src/analysis_models.c $(VOICE_SOURCES) $(ANALYSIS_HEADERS) include/voice_gallery.h include/voice_embed.h include/voice_store.h | $(BUILD_DIR) analysis-deps
-	$(CC) $(CPPFLAGS) $(ORT_CFLAGS) -isystem "$(SHERPA_DIR)/include" $(CFLAGS) $(WARNINGS) $(LDFLAGS) $(filter %.c,$^) $(VOICE_LIBS) -o "$@"
+$(BUILD_DIR)/smartglass_voice: $(VOICE_MAIN) $(ANALYSIS_CORE) $(WAV_LAYOUT) $(ANALYSIS_MODELS) $(VOICE_SOURCES) $(ANALYSIS_HEADERS)  | $(BUILD_DIR) analysis-deps
+	$(CC) $(CPPFLAGS) $(LAYOUT_CPPFLAGS) $(ORT_CFLAGS) -isystem "$(SHERPA_DIR)/include" $(CFLAGS) $(WARNINGS) $(LDFLAGS) $(filter %.c,$^) $(VOICE_LIBS) -o "$@"
 
-$(BUILD_DIR)/smartglass_hub: src/hub_main.c src/analysis_core.c src/wav_layout.c src/analysis_models.c $(VOICE_SOURCES) $(ANALYSIS_HEADERS) include/voice_gallery.h | $(BUILD_DIR) analysis-deps
-	$(CC) $(CPPFLAGS) $(ORT_CFLAGS) -isystem "$(SHERPA_DIR)/include" $(CFLAGS) $(WARNINGS) $(LDFLAGS) $(filter %.c,$^) $(VOICE_LIBS) -o "$@"
+$(BUILD_DIR)/smartglass_hub: $(HUB_MAIN) $(ANALYSIS_CORE) $(WAV_LAYOUT) $(ANALYSIS_MODELS) $(VOICE_SOURCES) $(ANALYSIS_HEADERS) | $(BUILD_DIR) analysis-deps
+	$(CC) $(CPPFLAGS) $(LAYOUT_CPPFLAGS) $(ORT_CFLAGS) -isystem "$(SHERPA_DIR)/include" $(CFLAGS) $(WARNINGS) $(LDFLAGS) $(filter %.c,$^) $(VOICE_LIBS) -o "$@"
 
-$(BUILD_DIR)/test_analysis: tests/test_analysis.c src/analysis_core.c src/wav_layout.c include/analysis_core.h | $(BUILD_DIR)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) tests/test_analysis.c src/analysis_core.c src/wav_layout.c -o "$@"
+$(BUILD_DIR)/test_analysis: test/test_analysis.c $(ANALYSIS_CORE) $(WAV_LAYOUT) $(ANALYSIS_HEADERS) | $(BUILD_DIR)
+	$(CC) $(CPPFLAGS) $(LAYOUT_CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) test/test_analysis.c $(ANALYSIS_CORE) $(WAV_LAYOUT) -o "$@"
 
-$(BUILD_DIR)/test_analysis_cli: tests/fake_analysis_models.c src/analysis_main.c src/analysis_core.c src/wav_layout.c $(ANALYSIS_HEADERS) | $(BUILD_DIR)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) tests/fake_analysis_models.c src/analysis_main.c src/analysis_core.c src/wav_layout.c -o "$@"
+$(BUILD_DIR)/test_analysis_cli: test/fake_analysis_models.c $(ANALYSIS_MAIN) $(ANALYSIS_CORE) $(WAV_LAYOUT) $(ANALYSIS_HEADERS) | $(BUILD_DIR)
+	$(CC) $(CPPFLAGS) $(LAYOUT_CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) test/fake_analysis_models.c $(ANALYSIS_MAIN) $(ANALYSIS_CORE) $(WAV_LAYOUT) -o "$@"
 
 check-analysis: $(BUILD_DIR)/test_analysis $(BUILD_DIR)/test_analysis_cli
 	"$(BUILD_DIR)/test_analysis"
-	sh tests/test_analysis_cli.sh "$(BUILD_DIR)/test_analysis_cli" "$(BUILD_DIR)/test_analysis"
+	sh test/test_analysis_cli.sh "$(BUILD_DIR)/test_analysis_cli" "$(BUILD_DIR)/test_analysis"
 
 clean-analysis:
 	rm -f -- "$(BUILD_DIR)/smartglass_analyze" "$(BUILD_DIR)/test_analysis" "$(BUILD_DIR)/test_analysis_cli" "$(BUILD_DIR)/smartglass_voice" "$(BUILD_DIR)/smartglass_hub"
