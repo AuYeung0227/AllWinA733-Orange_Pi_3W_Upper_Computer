@@ -11,6 +11,9 @@
 #include <unistd.h> /* read、write、execv 和 close。 */
 #include "screen_receiver.h" /* 声明这组界面与接收端共享的状态。 */
 
+/* 作用  读取接收控制超时使用的时钟。
+ * 输入  无。
+ * 输出  返回单调时间毫秒数，失败返回 -1。 */
 static int64_t receiver_clock_ms(void)
 {
     struct timespec now; /* 记录不会随系统校时跳变的时间。 */
@@ -20,6 +23,9 @@ static int64_t receiver_clock_ms(void)
     return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000; /* 将秒和纳秒一起转换成毫秒。 */
 }
 
+/* 作用  关闭面板持有的接收进程通信端。
+ * 输入  接收状态。
+ * 输出  关闭描述符并标记已关闭，无返回值。 */
 static void receiver_fd_close(struct screen_receiver *receiver)
 {
     if (0 <= receiver->fd) /* 避免重复关闭已经回收的主端。 */
@@ -27,11 +33,17 @@ static void receiver_fd_close(struct screen_receiver *receiver)
     receiver->fd = -1; /* 事件循环后续不再使用此描述符。 */
 }
 
+/* 作用  将手动录音操作编码为接收进程的命令行。
+ * 输入  开始或停止操作枚举。
+ * 输出  返回带换行的静态命令串。 */
 static const char *receiver_command(enum screen_control command)
 {
     return SCREEN_CONTROL_START == command ? "start\n" : "stop\n"; /* 调用者已校验只允许两种控制。 */
 }
 
+/* 作用  把一行接收进程事件翻译为面板状态。
+ * 输入  接收状态及完整事件行。
+ * 输出  识别并处理事件返回 1，其余返回 0。 */
 static int receiver_line(struct screen_receiver *receiver, const char *line)
 {
     char *end; /* 保存实际解析到的数字末尾。 */
@@ -79,6 +91,9 @@ static int receiver_line(struct screen_receiver *receiver, const char *line)
     return 0; /* 其他日志不会改变界面。 */
 }
 
+/* 作用  从伪终端收取事件并保留未结束的一行。
+ * 输入  接收状态及其中的伪终端。
+ * 输出  更新事件缓冲及状态，返回是否有变化。 */
 static int receiver_read(struct screen_receiver *receiver)
 {
     char buf[512]; /* 用固定读块接收子进程输出。 */
@@ -112,6 +127,9 @@ static int receiver_read(struct screen_receiver *receiver)
     return changed; /* 告知界面是否需要重绘。 */
 }
 
+/* 作用  启动面板管理的蓝牙接收进程。
+ * 输入  接收状态、程序路径、眼镜地址、录音根及配对与采集开关。
+ * 输出  成功保存进程和通信端并返回 0，启动失败返回 -1。 */
 int screen_receiver_open(struct screen_receiver *receiver, const char *program, const char *address, const char *root, int pair, int capture)
 {
     char connect[28], record_dir[PATH_MAX + 13]; /* 后端预期选项使用等号连接。 */
@@ -169,6 +187,9 @@ int screen_receiver_open(struct screen_receiver *receiver, const char *program, 
     return 0; /* 主循环可以用 poll 等待状态行。 */
 }
 
+/* 作用  向已启动接收进程提交录音控制。
+ * 输入  接收状态及开始或停止命令。
+ * 输出  成功提交返回 0，命令或当前状态不允许时返回 -1。 */
 int screen_receiver_request(struct screen_receiver *receiver, enum screen_control command)
 {
     int64_t now; /* 为单个待应答请求限定等待时间。 */
@@ -189,6 +210,9 @@ int screen_receiver_request(struct screen_receiver *receiver, enum screen_contro
     return 0; /* 下轮事件处理会尝试发送。 */
 }
 
+/* 作用  处理接收事件、超时和进程退出。
+ * 输入  接收状态。
+ * 输出  返回是否需要刷新面板，内部同步链接和控制状态。 */
 int screen_receiver_update(struct screen_receiver *receiver)
 {
     const char *command; /* 在途命令的固定文本。 */
@@ -236,6 +260,9 @@ int screen_receiver_update(struct screen_receiver *receiver)
     return changed; /* 发出部分内容本身不代表固件已应答。 */
 }
 
+/* 作用  请求面板发起的连接退出。
+ * 输入  接收状态。
+ * 输出  通知进程停止并更新断开状态，无返回值。 */
 void screen_receiver_disconnect(struct screen_receiver *receiver)
 {
     int64_t now; /* 界面保留有限的接收端收尾时间。 */
@@ -248,6 +275,9 @@ void screen_receiver_disconnect(struct screen_receiver *receiver)
     receiver->state = SCREEN_LINK_CLOSING; /* 只退出本机接收，眼镜状态依旧未知。 */
 }
 
+/* 作用  关闭接收通道并回收子进程。
+ * 输入  接收状态。
+ * 输出  清理伪终端与子进程，无返回值。 */
 void screen_receiver_close(struct screen_receiver *receiver)
 {
     struct timespec delay = {.tv_sec = 0, .tv_nsec = 25000000}; /* 短休眠避免忙等退出。 */

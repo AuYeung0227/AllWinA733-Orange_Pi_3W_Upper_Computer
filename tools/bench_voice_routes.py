@@ -14,6 +14,9 @@ import time
 import wave
 
 
+# 作用  读取板端 CPU 和 NPU 温区。
+# 输入  无。
+# 输出  返回可读温区最高摄氏温度，无读数返回 None。
 def compute_temperature():
     readings = []
     for zone in Path("/sys/class/thermal").glob("thermal_zone[0-9]*"):
@@ -23,6 +26,9 @@ def compute_temperature():
     return max(readings) if readings else None
 
 
+# 作用  测量一条推理命令的端到端耗时与资源占用。
+# 输入  命令、运行环境、日志路径及可选的起始温度上限。
+# 输出  生成计时日志并返回耗时、峰值内存和阶段计数，运行出错抛出异常。
 def run(cmd, env, log, cool_before):
     """GNU time 覆盖子进程从加载到退出；应用内部另外报告每阶段时间。"""
     started = time.monotonic()
@@ -68,6 +74,9 @@ def run(cmd, env, log, cool_before):
     return info
 
 
+# 作用  逐项持久化已完成的测量。
+# 输入  打开的结果流及一项测量记录。
+# 输出  写入并同步一行 JSON，同时打印到终端。
 def emit(stream, result):
     line = json.dumps(result, ensure_ascii=False)
     print(line, file=stream, flush=True)
@@ -75,10 +84,16 @@ def emit(stream, result):
     print(line, flush=True)
 
 
+# 作用  比较两份声纹向量的方向。
+# 输入  两个等维且范数非零的数值序列。
+# 输出  返回余弦相似度。
 def cosine(a, b):
     return sum(x * y for x, y in zip(a, b)) / math.sqrt(sum(x*x for x in a) * sum(y*y for y in b))
 
 
+# 作用  检查声明的 CPU 与 NPU 路线是否确实被调用。
+# 输入  本次测量统计及后端环境设置。
+# 输出  一致时正常返回，硬件计数不匹配时抛出异常。
 def verify_layers(info, route):
     """用驱动回执核对每个后端开关，避免误把静默回退计成加速。"""
     shapes = {"SMARTGLASS_VOICE_HEAD": "4032x192", "SMARTGLASS_ASR_ENCODER": "512x512",
@@ -97,6 +112,9 @@ def verify_layers(info, route):
             raise ValueError("NPU 编码步数与整句 CPU 词表处理的步数不一致")
 
 
+# 作用  按命令行配置执行不同声纹和转写路线的板端测量。
+# 输入  通过命令行传入程序、模型、测试数据与输出目录。
+# 输出  写出分路线的计时及验证结果。
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("bin-dir", "enroll-wav", "dialogue-wav", "cpu-prefix", "cpu-ctc", "output"):

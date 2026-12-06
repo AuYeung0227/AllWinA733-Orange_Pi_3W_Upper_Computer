@@ -1,6 +1,6 @@
 # 部署与更新指南
 
-当前 M8 版可直接从 `main` 更新。首次搭建请先按本文安装接收和图形界面，再按[语音后台运行说明](docs/VOICE_HUB_RUN.md)安装模型，最后按[A733 混合推理部署](docs/A733_VOICE_NPU.md)启用 NPU。每阶段的固定分支见[版本表](docs/MILESTONES.md)。
+当前 M8 版可直接从 `main` 更新。首次搭建请先按本文安装接收和图形界面，再按[语音后台运行说明](doc/VOICE_HUB_RUN.md)安装模型，最后按[A733 混合推理部署](doc/A733_VOICE_NPU.md)启用 NPU。每阶段的固定分支见[版本表](doc/MILESTONES.md)。
 
 目标：Orange Pi Zero 3W，Armbian / Ubuntu / Debian，板端编译 C。
 
@@ -38,6 +38,27 @@ make check
 ```
 
 以后仍按 git pull --ff-only → make → make check → 运行的顺序。若有自己的源码修改先提交或备份，不强制覆盖。
+
+### 分层版本的构建
+
+板上原有的 `git pull --ff-only`、`make`、`make screen` 和服务路径可继续使用。输出仍在 `build/`。初学者可以从一个只读示例练习读取 WAV 头。
+
+```bash
+make examples
+./build/wav_info /实际路径/录音.wav
+```
+
+如果想用 Meson 浏览目标或运行测试，可单独选择以下入口。带屏幕的构建先按第 6 节安装图形、声音及字体依赖。
+
+```bash
+sudo apt install meson ninja-build
+meson setup build/meson --buildtype=release -Db_ndebug=false -Dscreen=enabled -Dexamples=true
+meson compile -C build/meson -j2
+meson test -C build/meson --num-processes 2 --print-errorlogs
+./build/meson/smartglass_upper --version
+```
+
+纯接收与登记可用 `-Dscreen=disabled -Dtests=false`。启用三个分析入口时，先按[分析部署说明](doc/ANALYSIS.md)准备依赖，通过 `-Dsherpa_dir=/绝对路径` 与 `-Dort_include_dir=/包含onnxruntime_c_api.h的目录` 指定 SDK。单独构建 VIPLite 库可设置 `-Dvip_dir=/包含inc和厂商库的目录`。用 `meson configure build/meson` 查看当前选项。已有服务依照原配置运行 `build/` 内的程序，Meson 产物在独立的 `build/meson/` 内。
 
 ## 3. 连接并测试录音
 
@@ -99,7 +120,7 @@ GLASS_ADDRESS='替换为扫描到的眼镜地址'
 
 git clone 是首次下载；git pull 只更新源码；make 编译；make check 测试。pull 不会编译、安装依赖或重启服务。
 
-需要中断恢复或开机后台接收时参见 [M2 归档与部署](docs/M2.md)。
+需要中断恢复或开机后台接收时参见 [M2 归档与部署](doc/M2.md)。
 
 ## 5. 常见问题
 
@@ -184,7 +205,7 @@ GLASS_ADDRESS='填入眼镜的蓝牙地址'
 - 设备应答只表示写入得到确认。等待归档产生 `audio.wav` 后可点「刷新」。按「断开」或退出面板只结束本机接收。需要停止眼镜录音时先按「停止录音」。同一眼镜由界面、命令行或开机服务中的一个接收端使用。
 - 面板默认启动 `./build/smartglass_upper`，需要其中的 `--events` 接口。从项目目录以外启动或指定了 `BUILD_DIR` 时，用 `--receiver=路径` 指向同一版本的接收程序。
 
-声纹登记、模型与后台队列的部署见[语音中枢运行说明](docs/VOICE_HUB_RUN.md)。
+声纹登记、模型与后台队列的部署见[语音中枢运行说明](doc/VOICE_HUB_RUN.md)。
 
 ## 7. 换到其他 C 项目时
 
@@ -192,4 +213,4 @@ GLASS_ADDRESS='填入眼镜的蓝牙地址'
 
 替换仓库、目录、依赖、构建命令及程序路径。make check 和 --scan/--check 是本项目约定，其他项目以自己的 README 为准。
 
-更多：[板端说明](docs/BOARD_SETUP.md) · [M1 说明](docs/M1.md) · [验证记录](docs/VALIDATION.md)。
+更多：[板端说明](doc/BOARD_SETUP.md) · [M1 说明](doc/M1.md) · [验证记录](doc/VALIDATION.md)。

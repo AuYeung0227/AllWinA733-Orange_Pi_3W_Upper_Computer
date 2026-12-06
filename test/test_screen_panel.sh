@@ -11,6 +11,9 @@ trap 'exit 1' 1 2 15
 root="$work/Recordings"
 day="$root/2026-12-02"
 
+# 作用  构造面板归档测试所需的一帧静音。
+# 输入  无。
+# 输出  向标准输出写出 16 kHz 单声道 PCM WAV。
 make_wav()
 {
     # 标准 44 字节小端 PCM WAV 头，加一帧 640 字节的 16kHz 单声道静音。

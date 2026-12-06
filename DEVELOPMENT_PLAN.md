@@ -1,12 +1,12 @@
 # 开发计划：AllWinA733（Orange_Pi_3W_Upper_Computer）
 
-最初建档于 2026-12-01，下一阶段需求于 2026-12-05 确认。M4 已有实屏联调版，已完成项目见[板端验证记录](docs/VALIDATION.md)。M5–M8 的需求、选型和逐项验收见[语音中枢开发路线](docs/VOICE_HUB_ROADMAP.md)。
+最初建档于 2026-12-01，下一阶段需求于 2026-12-05 确认。M4 已有实屏联调版，已完成项目见[板端验证记录](doc/VALIDATION.md)。M5–M8 的需求、选型和逐项验收见[语音中枢开发路线](doc/VOICE_HUB_ROADMAP.md)。
 
-2026-12-05 的上位机已实现 M5–M8 软件。香橙派完成 BLE 真机收包、静音拒绝、分卷、人物库小样本、触屏界面和 CPU/NPU 对照。当前尚需真人成功登记、多人标注与扬声器听感验收，眼镜端 SD 列目录超时另待复验。[最新部署与板测](docs/A733_VOICE_NPU.md)
+2026-12-05 的上位机已实现 M5–M8 软件。香橙派完成 BLE 真机收包、静音拒绝、分卷、人物库小样本、触屏界面和 CPU/NPU 对照。当前尚需真人成功登记、多人标注与扬声器听感验收，眼镜端 SD 列目录超时另待复验。[最新部署与板测](doc/A733_VOICE_NPU.md)
 
 ## 1. 已确定的开发方向
 
-M8 的性能复验采用同一条四人录音，对照七种计算组合。首轮选定声纹投影用 NPU、转写分图用 CPU 的方案。七组用时、峰值内存及切换步骤见[首轮性能对照](docs/A733_INFERENCE_PROFILE.md)。
+M8 的性能复验采用同一条四人录音，对照七种计算组合。首轮选定声纹投影用 NPU、转写分图用 CPU 的方案。七组用时、峰值内存及切换步骤见[首轮性能对照](doc/A733_INFERENCE_PROFILE.md)。
 
 用户指定采用已安装的 `embedded-linux-c-style` 技能，以正点原子 I.MX6U 教材蒸馏的嵌入式 Linux 用户态 C 风格编写程序。
 
@@ -39,40 +39,11 @@ M8 的性能复验采用同一条四人录音，对照七种计算组合。首�
 
 技能不包含 BlueZ BLE 和 Opus 编码的教材实现。这里按现有需求增加必要的 libdbus-1 和 libopus，依据官方 C API 编写，不冒称属于教材原例程。显示 FreeType、播放 ALSA 和触摸 input_event 使用技能已有模块习惯。
 
-### 2.1 计划的目录
+### 2.1 实际目录
 
-```text
-AllWinA733-Orange_Pi_3W_Upper_Computer/
-  Makefile
-  README.md
-  DEVELOPMENT_PLAN.md
-  AGENTS.md
-  include/
-    app.h
-    ble.h
-    protocol.h
-    recording.h
-    opus_decode.h
-    wav.h
-    lcd.h
-    touch.h
-    playback.h
-  src/
-    main.c
-    ble.c
-    protocol.c
-    recording.c
-    opus_decode.c
-    wav.c
-    lcd.c
-    touch.c
-    playback.c
-  tests/
-  docs/
-  build/
-```
+接收、屏幕、登记及单次分析的命令入口在 `src/tools/`，后台队列入口在 `src/daemon/`。协议、归档、对话和分析代码在 `src/smartglass/`，设备接口及其实现分别在 `spa/include/spa/` 和 `spa/plugins/`，NPU 动态库装载代码在 `src/modules/`。学习示例在 `src/examples/`，回归在 `test/`，设计和验收文档在 `doc/`。
 
-上表为远期模块规划。M1 已实现 main.c、env_check.c、ble.c、protocol.c、recording.c 及对应头文件、Makefile 和测试。为保持轻量，libopus 解码与 WAV helper 暂内聚于文件所有者 recording.c，不建立只转发调用的额外层。lcd/touch/playback 在 M3 增加。
+日常板上开发延续 Make。Meson 可在独立构建目录编译相同入口并运行回归。每层的入口、调整原因与代价见[代码导读](doc/CODE_GUIDE.md)。
 
 ## 3. 硬件与系统基线
 
@@ -143,7 +114,7 @@ flowchart LR
 - wav.c：明确编码 RIFF/PCM 字段、记录样本数量、修正长度并完成文件；不依赖 C 结构体填充恰好匹配文件格式。
 - lcd.c / touch.c：M3 的显示和输入；playback.c 按 ALSA 路线实现播放。
 
-M1 当前采用主线程处理蓝牙/异步控制，唯一后台线程完成文件写入与逐包解码；512 项有界队列用 mutex/cond 同步，不持锁进行写盘或解码。不增加线程池或通用事件总线。资源所有权见 docs/M1.md。
+M1 当前采用主线程处理蓝牙/异步控制，唯一后台线程完成文件写入与逐包解码；512 项有界队列用 mutex/cond 同步，不持锁进行写盘或解码。不增加线程池或通用事件总线。资源所有权见 doc/M1.md。
 
 接收处理只做有界复制和投递，不在高频通知路径写盘、解码或推理。队列满要报告不完整，不无限分配内存。无屏幕模式必须可独立编译运行。
 
@@ -247,7 +218,7 @@ git pull 只更新源码，不会自动编译、安装依赖或重启。每次�
 
 前期不要求 Ubuntu 虚拟机，也不要求 Windows 上交叉编译。后续需要工具链时再提供 ARM64 交叉编译配置，不能把 x86_64 虚拟机上通过等同于板测通过。
 
-M1 已提供 Makefile，运行依赖为 libdbus-1/libopus，--check 仍只读查询。升级时安装 pkg-config、libdbus-1-dev、libopus-dev 和 BlueZ/dbus 软件包，再 pull、make、make check。操作见 DEPLOYMENT.md，逐句注释与代码阅读顺序见 docs/CODE_GUIDE.md。
+M1 已提供 Makefile，运行依赖为 libdbus-1/libopus，--check 仍只读查询。升级时安装 pkg-config、libdbus-1-dev、libopus-dev 和 BlueZ/dbus 软件包，再 pull、make、make check。操作见 DEPLOYMENT.md，逐句注释与代码阅读顺序见 doc/CODE_GUIDE.md。
 
 ## 10. 后续语音处理
 
@@ -266,7 +237,7 @@ WAV 完成 → 持久化待处理记录 → 语音切分 → 转写/说话人分
 
 ## 11. 里程碑与验收
 
-M5 起的实现、板测数据与未验项目在[语音中枢运行说明](docs/VOICE_HUB_RUN.md)和[验收表](docs/VOICE_HUB_ROADMAP.md)逐项记录。
+M5 起的实现、板测数据与未验项目在[语音中枢运行说明](doc/VOICE_HUB_RUN.md)和[验收表](doc/VOICE_HUB_ROADMAP.md)逐项记录。
 
 下列勾选项按实际证据更新；未勾选项仍为计划门槛，不表示已经通过板测。
 
@@ -276,13 +247,13 @@ M5 起的实现、板测数据与未验项目在[语音中枢运行说明](docs/
 - [x] 明确纯 BLE 能力与状态边界。
 - [x] 按用户技能改为嵌入式 Linux 用户态 C 路线。
 - [x] 在 README、开发计划和 AGENTS 中记录语言与风格。
-- [x] 完成 M0 范围来源核查：基础源码独立编写，上游根目录未见项目级 LICENSE，源码复用暂不准入，详见 docs/PROVENANCE.md。
+- [x] 完成 M0 范围来源核查：基础源码独立编写，上游根目录未见项目级 LICENSE，源码复用暂不准入，详见 doc/PROVENANCE.md。
 - [x] 提供 C 基础入口、只读环境检查、Makefile 和 CLI 行为测试。
 - [x] 完成严格警告下的 Linux ARM64 交叉编译。
-- [x] 原生 Linux CLI、ASan/UBSan 与 ARM64 QEMU 行为测试全部通过，见 docs/VALIDATION.md。
-- [x] 用户提供真实香橙派终端截图：编译成功、make check 的 11 项 CLI 用例通过、--check 完成；详见 docs/VALIDATION.md，BLE/屏幕不在此次验收范围。
+- [x] 原生 Linux CLI、ASan/UBSan 与 ARM64 QEMU 行为测试全部通过，见 doc/VALIDATION.md。
+- [x] 用户提供真实香橙派终端截图：编译成功、make check 的 11 项 CLI 用例通过、--check 完成；详见 doc/VALIDATION.md，BLE/屏幕不在此次验收范围。
 
-M0 是可交付基础工程，不包含扫描、连接、录音或屏幕功能。CI 与硬件证据分别记录于 docs/VALIDATION.md。
+M0 是可交付基础工程，不包含扫描、连接、录音或屏幕功能。CI 与硬件证据分别记录于 doc/VALIDATION.md。
 
 ### M1：C 无屏幕接收
 
@@ -290,7 +261,7 @@ M0 是可交付基础工程，不包含扫描、连接、录音或屏幕功能�
 
 - [x] 新增/修改语句逐句中文注释，约束写入 AGENTS.md。
 - [x] x64 与 ARM64 原生构建、17 项 CLI、协议/WAV 分段和 9 个隔离 BlueZ 场景通过。
-- [x] 两种架构上的 ASan/UBSan 通过，实际源码基线与证据见 docs/VALIDATION.md。
+- [x] 两种架构上的 ASan/UBSan 通过，实际源码基线与证据见 doc/VALIDATION.md。
 - [x] 适配 OMI 加密固件的握手与显式采集许可，目标板上的隔离 BlueZ 测试通过。
 
 - [ ] 实际板子编译通过，扫描并连接眼镜，验证 codec 与实际 MTU >= 166。
@@ -333,7 +304,7 @@ M0 是可交付基础工程，不包含扫描、连接、录音或屏幕功能�
 
 ### M5–M8 语音中枢
 
-M5 用 BLE 实现 20 秒同段登记与归档。M6 建立香橙派人物声纹库。M7 实现录音自动排队和逐句对话。M8 分别验证声纹和转写在 A733 NPU 上的实际执行与精度。眼镜固件由独立开发者实现，上位机负责触屏、接收、归档和分析。详见[需求规格](docs/VOICE_HUB_REQUIREMENTS.md)、[技术设计](docs/VOICE_HUB_TECHNICAL.md)、[分阶段路线与用例](docs/VOICE_HUB_ROADMAP.md)及[眼镜固件交接](docs/BLE_ENROLLMENT_HANDOFF.md)。
+M5 用 BLE 实现 20 秒同段登记与归档。M6 建立香橙派人物声纹库。M7 实现录音自动排队和逐句对话。M8 分别验证声纹和转写在 A733 NPU 上的实际执行与精度。眼镜固件由独立开发者实现，上位机负责触屏、接收、归档和分析。详见[需求规格](doc/VOICE_HUB_REQUIREMENTS.md)、[技术设计](doc/VOICE_HUB_TECHNICAL.md)、[分阶段路线与用例](doc/VOICE_HUB_ROADMAP.md)及[眼镜固件交接](doc/BLE_ENROLLMENT_HANDOFF.md)。
 
 ## 12. 来源、公开范围与验证
 

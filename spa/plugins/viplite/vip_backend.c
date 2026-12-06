@@ -19,11 +19,17 @@ struct vip_model {
     double input_ms, output_ms; /* 分别累计输入准备和结果读回，单位为毫秒。 */
 };
 
+/* 作用  计算一次 VIP 操作的计时差。
+ * 输入  开始和结束的 timespec。
+ * 输出  返回两者间隔的毫秒数。 */
 static double elapsed_ms(struct timespec start, struct timespec end)
 {
     return (end.tv_sec - start.tv_sec) * 1000.0 +
            (end.tv_nsec - start.tv_nsec) / 1000000.0; /* 时间来自同一个单调时钟。 */
 }
+/* 作用  释放 VIP 网络、缓冲和本实例占用的驱动引用。
+ * 输入  后端实例指针，可为空。
+ * 输出  原地释放相关资源，无返回值。 */
 void smartglass_vip_close(void *ctx)
 {
     struct vip_model *v=ctx; /* 统一回收中途失败的对象。 */
@@ -43,6 +49,9 @@ void smartglass_vip_close(void *ctx)
                 v->ni, v->no, v->input_ms, v->output_ms); /* 包含映射、格式转换和缓存同步。 */
     free(v); /* 最后释放宿主结构。 */
 }
+/* 作用  依据驱动公布的张量属性创建和绑定设备缓冲。
+ * 输入  网络、输入输出方向、预期元素数及缓冲句柄输出地址。
+ * 输出  成功绑定返回 VIP_SUCCESS，属性或分配失败返回 -1，绑定故障返回驱动状态。 */
 static int make_io(vip_network net,int output,size_t elements,vip_buffer *buf)
 {
     vip_buffer_create_params_t p={0}; /* 向驱动查询真实格式。 */
@@ -61,6 +70,9 @@ static int make_io(vip_network net,int output,size_t elements,vip_buffer *buf)
     if (count!=elements || vip_create_buffer(&p,0,buf)!=VIP_SUCCESS) return -1; /* 检查设备分配结果。 */
     return output?vip_set_output(net,0,*buf):vip_set_input(net,0,*buf); /* 将缓冲绑定到正确的位置。 */
 }
+/* 作用  加载板端 NBG 模型并准备设备输入输出。
+ * 输入  模型路径和输入、输出张量元素数。
+ * 输出  成功返回实例并由调用者关闭，失败返回 NULL。 */
 void *smartglass_vip_open(const char *path,size_t input,size_t output)
 {
     struct vip_model *v=calloc(1,sizeof(*v)); /* 新网络使用独立状态。 */
@@ -83,6 +95,9 @@ fail:
     smartglass_vip_close(v); /* 按取得顺序逆向清理。 */
     return NULL; /* 初始化失败可由部署工具定位。 */
 }
+/* 作用  提交一次硬件推理并将结果拷回主存。
+ * 输入  后端实例、float 输入和输出数组。
+ * 输出  成功填写输出返回 0，缓冲或驱动错误返回 -1。 */
 int smartglass_vip_run(void *ctx,const float *input,float *output)
 {
     struct vip_model *v=ctx; /* 此调用只运行所选网络。 */

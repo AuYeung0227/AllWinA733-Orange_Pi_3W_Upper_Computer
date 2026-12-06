@@ -5,6 +5,9 @@
 #include <sys/stat.h> /* 限制本机模板及校验文件权限。 */
 #include <unistd.h> /* 输出设备判断。 */
 
+/* 作用  从 WAV 计算声纹并按命令导出向量或匹配人物。
+ * 输入  模型路径、输入 WAV、可选输出文件和可选人物库。
+ * 输出  成功完成所选操作返回 0，失败返回非零。 */
 static int vector_file(const char *model,const char *input,const char *output,struct voice_store *store)
 {
     float *audio=NULL,vec[VOICE_DIM]; /* 输入 WAV 和只保存在本机的特征。 */
@@ -39,6 +42,9 @@ done:
     return ret; /* 不打印声纹本身。 */
 }
 
+/* 作用  分发声纹模板提取、人物命名、查询和向量命令。
+ * 输入  命令行参数个数和参数数组。
+ * 输出  成功返回 0，使用或执行错误返回非零退出码。 */
 int main(int argc,char **argv)
 {
     struct voice_store s; /* 本地录音根下的语音库。 */

@@ -8,6 +8,9 @@ struct voice_npu {
     int (*run)(void *,const float *,float *); /* 透传硬件运行结果。 */
     void (*close)(void *); /* 调用厂商模块释放设备。 */
 };
+/* 作用  释放动态加载的 NPU 后端与模型实例。
+ * 输入  NPU 实例，可为空。
+ * 输出  关闭实例及动态库，无返回值。 */
 void voice_npu_close(struct voice_npu *n)
 {
     if (!n) return; /* 初始化失败时可统一清理。 */
@@ -15,6 +18,9 @@ void voice_npu_close(struct voice_npu *n)
     if (n->library) dlclose(n->library); /* 减少后台常驻资源。 */
     free(n); /* 释放应用句柄。 */
 }
+/* 作用  装载 VIPLite 插件并通过其接口打开模型。
+ * 输入  NBG 路径及输入输出元素数。
+ * 输出  成功返回模块句柄，由调用者关闭，失败返回 NULL。 */
 struct voice_npu *voice_npu_open(const char *nb,size_t input,size_t output)
 {
     const char *path=getenv("SMARTGLASS_VIP_LIBRARY"); /* 由部署者指定本机厂商模块。 */
@@ -39,6 +45,9 @@ struct voice_npu *voice_npu_open(const char *nb,size_t input,size_t output)
     }
     return n; /* 可执行推理。 */
 }
+/* 作用  通过已绑定的插件执行一次推理。
+ * 输入  模块句柄、输入和输出数组。
+ * 输出  返回后端运行状态，无有效句柄或缓冲返回 -1。 */
 int voice_npu_run(struct voice_npu *n,const float *in,float *out)
 {
     return n && in && out?n->run(n->context,in,out):-1; /* 保持厂商失败可见。 */

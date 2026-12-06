@@ -5,6 +5,9 @@ program=$1
 server=$2
 test_dir=$(mktemp -d)
 server_pid=
+# 作用  退出蓝牙测试时回收私有服务和临时目录。
+# 输入  当前服务 PID 及本用例的工作目录。
+# 输出  终止并等待服务，移除本次用例生成的文件。
 cleanup()
 {
     if [ -n "$server_pid" ]; then
@@ -17,6 +20,9 @@ trap cleanup 0
 trap 'exit 1' 1 2 15
 export DBUS_SYSTEM_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"
 
+# 作用  在私有 D-Bus 上启动指定场景的 BlueZ 替身。
+# 输入  模拟场景名称。
+# 输出  保存服务 PID 和日志，等待就绪标志，启动失败结束测试。
 start_server()
 {
     mode=$1
@@ -33,12 +39,18 @@ start_server()
         sleep 0.05
     done
 }
+# 作用  结束当前隔离的 BlueZ 测试服务。
+# 输入  当前服务 PID。
+# 输出  等待服务退出并清空 PID 变量。
 stop_server()
 {
     kill "$server_pid" 2>/dev/null || true
     wait "$server_pid" 2>/dev/null || true
     server_pid=
 }
+# 作用  在指定模拟场景下验证接收进程。
+# 输入  场景名、期望退出码、用例名及额外参数。
+# 输出  保存输出并检查退出状态，结果不符时测试失败。
 run_capture()
 {
     mode=$1

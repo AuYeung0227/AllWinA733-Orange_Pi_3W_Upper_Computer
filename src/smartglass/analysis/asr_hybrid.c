@@ -25,6 +25,9 @@ struct asr_hybrid {
     float mean[560],scale[560]; /* 直接读取权重中的负均值和标准差倒数。 */
     int32_t language,itn; /* 模型提示向量的下标。 */
 };
+/* 作用  把 ONNX Runtime 状态转换成转写模块的错误码。
+ * 输入  ORT 接口和一次调用产生的 status。
+ * 输出  成功返回 0，有错误时输出消息、释放状态并返回 -1。 */
 static int check(const OrtApi *api,OrtStatus *status)
 {
     if (!status) return 0; /* 空状态表示成功。 */
@@ -32,6 +35,9 @@ static int check(const OrtApi *api,OrtStatus *status)
     api->ReleaseStatus(status); /* 释放 ORT 错误对象。 */
     return -1; /* 本次推理终止。 */
 }
+/* 作用  装入 SenseVoice 词号到显示文本的映射。
+ * 输入  会话 s 和词表文件路径 path。
+ * 输出  填入会话词表，完整装入返回 0，失败返回 -1。 */
 static int read_tokens(struct asr_hybrid *s,const char *path)
 {
     FILE *f=fopen(path,"r"); /* 读取与原 M4 使用的同一份词表。 */
@@ -53,6 +59,9 @@ static int read_tokens(struct asr_hybrid *s,const char *path)
     fclose(f); /* 文件不需长期打开。 */
     return ok?0:-1; /* 拒绝不匹配的词表。 */
 }
+/* 作用  从模型元数据读入固定数量的数值。
+ * 输入  会话、元数据、ORT 分配器、键名、结果数组及期望个数。
+ * 输出  填入 values，解析完整返回 0，失败返回 -1。 */
 static int metadata(struct asr_hybrid *s,OrtModelMetadata *meta,OrtAllocator *a,const char *key,float *values,int count)
 {
     char *str=NULL,*p,*end=NULL; /* ORT 分配的模型元数据。 */
@@ -70,6 +79,9 @@ done:
     a->Free(a,str); /* 用产生字符串的分配器释放。 */
     return rc; /* 上层统一清理。 */
 }
+/* 作用  释放分图转写的模型、词表及工作区。
+ * 输入  待关闭的转写会话 s，可为空。
+ * 输出  无返回值，已获得的资源均由此回收。 */
 void asr_hybrid_close(struct asr_hybrid *s)
 {
     if (!s) return; /* 支持初始化失败。 */
@@ -86,6 +98,9 @@ void asr_hybrid_close(struct asr_hybrid *s)
     if (s->env) s->api->ReleaseEnv(s->env); /* 最后释放 ORT 环境。 */
     free(s); /* 回收模型结构。 */
 }
+/* 作用  按部署配置建立分图转写会话。
+ * 输入  编码前缀、可选硬件词表、文本词表、语言以及后端环境配置。
+ * 输出  返回会话句柄，模型或配置无效返回 NULL。 */
 struct asr_hybrid *asr_hybrid_open(const char *prefix,const char *head,const char *tokens,const char *language)
 {
     struct asr_hybrid *s=calloc(1,sizeof(*s)); /* 所有未初始化句柄均可识别。 */
@@ -136,6 +151,9 @@ fail:
     return NULL; /* 拒绝不完整的混合部署。 */
 }
 
+/* 作用  对一个编码步执行层归一化。
+ * 输入  512 维输入、训练得到的增益及偏置、输出缓冲。
+ * 输出  写入 512 维 output，无返回值。 */
 static void normalize(const float input[512],const float gain[512],const float bias[512],float output[512])
 {
     double sum=0,variance=0; /* 仅对每个时间步的 512 个通道计算统计量。 */
@@ -146,6 +164,9 @@ static void normalize(const float input[512],const float gain[512],const float b
     for (int i=0;i<512;i++) output[i]=(float)((input[i]-mean)*inv)*gain[i]+bias[i]; /* 还原训练得到的缩放与偏置。 */
 }
 
+/* 作用  在 CPU 上一次计算整句话的词表。
+ * 输入  会话、每步 512 维的连续特征、步数及词号缓冲。
+ * 输出  填入各步最佳词号 ids，成功返回 0，失败返回 -1。 */
 static int cpu_ctc_ids(struct asr_hybrid *s, const float *features, size_t frames, int *ids)
 {
     const char *input_name = "features", *output_name = "ids"; /* 对应开发机导出的词表图。 */
@@ -185,6 +206,9 @@ done:
     return rc; /* 转写失败时上层不发布部分结果。 */
 }
 
+/* 作用  按选定的编码和词表后端取得各步词号。
+ * 输入  会话、隐藏特征、时间步数及输出缓冲。
+ * 输出  填入 ids，成功返回 0，任一后端失败返回 -1。 */
 static int predict_ids(struct asr_hybrid *s, const float *hidden, size_t frames, int *ids)
 {
     float *encoded = NULL, *scores = NULL; /* 按后端只分配整句小特征或单帧词表。 */
@@ -223,6 +247,9 @@ done:
     return rc; /* 报告选择的后端是否完整执行。 */
 }
 
+/* 作用  从词号序列去除空白和重复并输出正文。
+ * 输入  会话、编码特征、步数以及目标 JSON 流。
+ * 输出  写入一个 JSON 字符串，成功返回 0，失败返回 -1。 */
 static int decode(struct asr_hybrid *s,const float *hidden,size_t frames,FILE *out)
 {
     if (!frames || frames > SIZE_MAX / (512 * sizeof(float))) return -1; /* 拒绝无效长度或分配字节数溢出。 */
@@ -258,6 +285,9 @@ done:
     free(ids); /* 回收本句词号。 */
     return ret; /* 只有完整执行才成功。 */
 }
+/* 作用  完成一句音频的特征提取、编码与转写。
+ * 输入  分图会话、浮点音频、采样数和输出流。
+ * 输出  写入该句文字，成功返回 0，失败返回 -1。 */
 int asr_hybrid_text(struct asr_hybrid *s,const float *audio,int samples,FILE *out)
 {
     float *x=NULL,*hidden=NULL; /* 特征由本函数持有，输出由 ORT 持有。 */

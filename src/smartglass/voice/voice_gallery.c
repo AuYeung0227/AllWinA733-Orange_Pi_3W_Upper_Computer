@@ -7,6 +7,9 @@
 #include <string.h> /* 复制人物显示名。 */
 #include <unistd.h> /* 关闭文件描述符。 */
 
+/* 作用  计算模型文件的 SHA-256 版本标识。
+ * 输入  模型路径及至少 65 字节的输出数组。
+ * 输出  成功写入十六进制摘要并返回 0，失败返回 -1。 */
 int voice_digest(const char *path,char hex[65])
 {
     unsigned char data[8192],digest[EVP_MAX_MD_SIZE]; /* 流式散列控制内存。 */
@@ -29,6 +32,9 @@ done:
     return ret; /* 只有完整校验才成功。 */
 }
 
+/* 作用  将累积声纹向量归一化。
+ * 输入  待原地处理的固定维度向量。
+ * 输出  成功写回单位向量返回 0，无法归一化返回 -1。 */
 int voice_average(float sum[VOICE_DIM])
 {
     double norm=0; /* 双精度累加平方和。 */
@@ -39,6 +45,9 @@ int voice_average(float sum[VOICE_DIM])
     return 0; /* 产生一个单位向量。 */
 }
 
+/* 作用  在当前模型版本的有效模板中匹配人物。
+ * 输入  声纹库、模型标识、待比对向量和身份输出结构。
+ * 输出  成功填写判定和分数并返回 0，访问失败返回 -1。 */
 int voice_gallery_match(struct voice_store *s,const char *tag,const float vector[VOICE_DIM],struct voice_identity *out)
 {
     sqlite3_stmt *q=NULL; /* 已登记人物可以有多段样本，选择每人最好的得分。 */
@@ -71,6 +80,9 @@ int voice_gallery_match(struct voice_store *s,const char *tag,const float vector
     return 0; /* 未知也是正常结果。 */
 }
 
+/* 作用  筛查登记音频并合成单人模板。
+ * 输入  编码模型、分段选项、浮点音频和采样数及模板输出缓冲。
+ * 输出  合格写入向量并返回 0，质量不足返回 1，推理故障返回 -1。 */
 static int quality_vector(const char *model,const struct analysis_options *opt,const float *audio,int32_t n,float *sum)
 {
     struct analysis_span spans[ANALYSIS_MAX_SPANS]; /* 只选 Silero 判断为语音的位置。 */
@@ -119,6 +131,9 @@ done:
     return ret; /* 一表示需要重新录音。 */
 }
 
+/* 作用  处理一条待建模登记并把结果写入人物库。
+ * 输入  声纹库、模型路径、版本标识及分析选项。
+ * 输出  处理一条合格或质量拒绝记录返回 1，空闲返回 0，执行失败返回 -1。 */
 int voice_gallery_extract(struct voice_store *s,const char *model,const char *tag,const struct analysis_options *options)
 {
     sqlite3_stmt *q=NULL; /* 先选任务，模型运行期间不持有事务。 */

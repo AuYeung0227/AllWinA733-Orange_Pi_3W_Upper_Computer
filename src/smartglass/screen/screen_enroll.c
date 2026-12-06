@@ -8,6 +8,9 @@
 #include <sys/wait.h> /* 非阻塞回收登记程序。 */
 #include <time.h> /* 获取单调时钟。 */
 #include <unistd.h> /* 创建管道并执行程序。 */
+/* 作用  为面板登记超时提供单调时钟。
+ * 输入  无。
+ * 输出  返回单调时钟的毫秒数，读时钟失败返回 0。 */
 int64_t screen_mono_ms(void)
 {
     struct timespec ts; /* 保存不受校时影响的时钟读数。 */
@@ -15,6 +18,9 @@ int64_t screen_mono_ms(void)
         return 0; /* 供界面继续显示文字。 */
     return (int64_t)ts.tv_sec*1000+ts.tv_nsec/1000000; /* 将秒和纳秒统一为毫秒。 */
 }
+/* 作用  启动独立的眼镜声纹登记程序。
+ * 输入  登记状态、录音根和眼镜地址。
+ * 输出  成功记录子进程和状态并返回 0，启动失败返回 -1。 */
 int screen_enroll_launch(struct screen_enroll *e,const char *root,const char *eye)
 {
     int fds[2]; /* 子进程向面板报告状态。 */
@@ -56,6 +62,9 @@ int screen_enroll_launch(struct screen_enroll *e,const char *root,const char *ey
     snprintf(e->status,sizeof(e->status),"正在连接并核验眼镜"); /* 等待固件能力与准备结果。 */
     return 0; /* 子进程正常启动。 */
 }
+/* 作用  读取登记事件并检查登记子进程是否退出。
+ * 输入  登记状态。
+ * 输出  状态发生变化返回非零，否则返回 0。 */
 int screen_enroll_update(struct screen_enroll *e)
 {
     char buf[256]; /* 单次读取的进度片段。 */
@@ -91,6 +100,9 @@ int screen_enroll_update(struct screen_enroll *e)
     }
     return changed; /* 只在状态变化时重绘。 */
 }
+/* 作用  关闭登记通道并回收登记子进程。
+ * 输入  登记状态。
+ * 输出  原地清理进程与描述符，无返回值。 */
 void screen_enroll_close(struct screen_enroll *e)
 {
     if (e->pid>0) { /* 仅终止由面板启动的进程。 */

@@ -16,12 +16,18 @@ static struct voice_store store; /* nftw 回调与主循环在同一进程串行
 static char root_path[PATH_MAX],program[PATH_MAX],voice_tag[65]; /* 根目录标准化，文件键保持稳定。 */
 static char pipeline_tag[65]; /* 任务键覆盖声音、文字、分人与实际选择的硬件图。 */
 static volatile sig_atomic_t stopping; /* 信号处理函数只修改退出标志。 */
+/* 作用  要求后台结束循环并收回子进程。
+ * 输入  进程收到的信号 sig。
+ * 输出  更新停止标志，无返回值。 */
 static void stop_service(int sig)
 {
     (void)sig; /* 两个停止信号采用相同的关闭顺序。 */
     stopping=1; /* 主循环负责清理和等待子进程。 */
 }
 
+/* 作用  用模型和后端配置标识当前分析版本。
+ * 输入  转写模型目录、VAD、分人和嵌入模型路径，以及已有配置。
+ * 输出  保存版本摘要并设置 SMARTGLASS_RECIPE，成功返回 0，失败返回 -1。 */
 static int pipeline_digest(const char *asr,const char *vad,const char *seg,const char *emb)
 {
     char ctc[PATH_MAX],tokens[PATH_MAX],hash[65]; /* 保存转写权重、词表路径及顺序散列。 */
@@ -51,6 +57,9 @@ done:
     return rc; /* 调用者决定能否启动本轮后台。 */
 }
 
+/* 作用  在遍历录音树时登记已封存的音频并排队。
+ * 输入  nftw 给出的文件路径、属性、条目类型和遍历位置。
+ * 输出  更新来源及任务表，返回继续、跳过子树或停止的遍历指令。 */
 static int record_file(const char *full,const struct stat *st,int type,struct FTW *where)
 {
     const char *name=full+where->base,*rel=full+strlen(root_path); /* 保留相对路径供 UI 和重启后定位。 */
@@ -90,6 +99,9 @@ static int record_file(const char *full,const struct stat *st,int type,struct FT
     return voice_done(q)?FTW_STOP:FTW_CONTINUE; /* 其余录音继续入队。 */
 }
 
+/* 作用  启动一个模型子程序并等待其退出。
+ * 输入  以 NULL 结尾的程序路径和参数数组 args。
+ * 输出  正常退出返回子进程状态，启动、等待失败或异常退出返回 -1。 */
 static int child_run(char *const args[])
 {
     pid_t pid=fork(); /* 模型退出即释放所有工作内存。 */
@@ -107,6 +119,9 @@ static int child_run(char *const args[])
     return WIFEXITED(status)?WEXITSTATUS(status):-1; /* 保留崩溃及配置错误。 */
 }
 
+/* 作用  更新后台任务状态及下次可执行时间。
+ * 输入  任务编号、目标状态和延迟秒数。
+ * 输出  更新数据库，成功返回 0，失败返回 -1。 */
 static int set_state(sqlite3_int64 id,const char *state,int delay)
 {
     sqlite3_stmt *q=NULL; /* 所有更新仅指向当前工作。 */
@@ -118,6 +133,9 @@ static int set_state(sqlite3_int64 id,const char *state,int delay)
     return voice_done(q); /* 检查提交。 */
 }
 
+/* 作用  取出当前模型版本下一个到期任务并运行。
+ * 输入  转写模型目录和分人模型目录。
+ * 输出  处理成功返回 1，无待办或停止返回 0，失败返回 -1。 */
 static int next_job(const char *asr,const char *speakers)
 {
     sqlite3_stmt *q=NULL; /* 同一根目录已由 flock 排他保护。 */
@@ -153,6 +171,9 @@ static int next_job(const char *asr,const char *speakers)
     return stopping?0:rc?-1:1; /* 单次运行也可以报告错误。 */
 }
 
+/* 作用  运行 smartglass_hub 的归档扫描与离线分析队列。
+ * 输入  命令行指定的操作、录音根和模型路径。
+ * 输出  返回进程退出码，并按操作更新本地队列和分析结果。 */
 int main(int argc,char **argv)
 {
     struct sigaction action={0}; /* 让阻塞等待可由停止信号打断。 */

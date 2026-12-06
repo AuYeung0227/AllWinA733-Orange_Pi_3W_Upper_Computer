@@ -71,6 +71,9 @@ struct screen_panel {
     uint32_t pixels[PANEL_WIDTH * PANEL_HEIGHT]; /* 在内存完成绘图后再复制到屏幕。 */
 };
 
+/* 作用  重新读取屏幕上的录音列表。
+ * 输入  面板状态。
+ * 输出  更新列表、分页及状态提示，无返回值。 */
 static void panel_refresh(struct screen_panel *panel)
 {
     panel->archive_error = 0 > screen_archive_read(panel->root, panel->items, PANEL_CAPACITY, &panel->count); /* 重新扫描已完成录音。 */
@@ -80,6 +83,9 @@ static void panel_refresh(struct screen_panel *panel)
         panel->first = panel->count ? (panel->count - 1) / PANEL_PAGE * PANEL_PAGE : 0; /* 有数据时最多回到最后一页。 */
 }
 
+/* 作用  在逻辑画布的可见范围内填充矩形。
+ * 输入  面板、左上角、宽高及颜色。
+ * 输出  修改目标区域的像素，无返回值。 */
 static void panel_rect(struct screen_panel *panel, int x, int y, int width, int height, uint32_t color)
 {
     int row, column; /* 逐行填充布局中给出的矩形。 */
@@ -89,6 +95,9 @@ static void panel_rect(struct screen_panel *panel, int x, int y, int width, int 
             panel->pixels[row * PANEL_WIDTH + column] = color; /* 色值按 XRGB8888 记录。 */
 }
 
+/* 作用  按字形覆盖率混合文字和背景颜色。
+ * 输入  前景色、背景色及透明度。
+ * 输出  返回混合后的像素颜色。 */
 static uint32_t panel_blend(uint32_t foreground, uint32_t background, unsigned int alpha)
 {
     uint32_t color = 0; /* 合成红、绿、蓝三个颜色通道。 */
@@ -102,6 +111,9 @@ static uint32_t panel_blend(uint32_t foreground, uint32_t background, unsigned i
     return color; /* 返回完整的 XRGB 像素。 */
 }
 
+/* 作用  用 FreeType 把文字绘制到面板。
+ * 输入  面板、起点、基线、字号、颜色及 UTF-8 文本。
+ * 输出  修改画布上的字形像素，无返回值。 */
 static void panel_text(struct screen_panel *panel, int x, int baseline, unsigned int size, uint32_t color, const char *text)
 {
     mbstate_t state = {0}; /* 各段独立的 UTF-8 解码状态。 */
@@ -144,6 +156,9 @@ static void panel_text(struct screen_panel *panel, int x, int baseline, unsigned
     }
 }
 
+/* 作用  根据当前页面和运行状态判断操作是否可用。
+ * 输入  面板状态和待判断的操作。
+ * 输出  可执行返回非零，否则返回 0。 */
 static int panel_enabled(const struct screen_panel *panel, enum panel_action action)
 {
     if (panel->detail_page) { /* 详情翻页与播放独立于录音列表。 */
@@ -172,6 +187,9 @@ static int panel_enabled(const struct screen_panel *panel, enum panel_action act
     return 1; /* 刷新和退出始终可用。 */
 }
 
+/* 作用  在面板上绘制录音、连接和播放等状态。
+ * 输入  面板状态。
+ * 输出  在画布上更新状态区域，无返回值。 */
 static void panel_draw_status(struct screen_panel *panel)
 {
     char text[96]; /* 拼接短状态与实际接收计数。 */
@@ -215,11 +233,17 @@ static void panel_draw_status(struct screen_panel *panel)
     panel_text(panel, 594, 97, 17, 0x98a9b7, control); /* 控制消息与连接状态分别显示。 */
 }
 
+/* 作用  绘制登记页按钮及选中状态。
+ * 输入  面板、坐标、宽度、标签及选中标志。
+ * 输出  写入按钮像素，无返回值。 */
 static void enroll_button(struct screen_panel *p,int x,int y,int w,const char *label,int selected)
 {
     panel_rect(p,x,y,w,58,selected?0x28665a:0x233741); /* 高亮当前选项。 */
     panel_text(p,x+12,y+37,21,0xedf4f7,label); /* 命中范围与文字位置相合。 */
 }
+/* 作用  绘制声纹登记页面。
+ * 输入  当前面板及其登记状态。
+ * 输出  更新登记页画布，无返回值。 */
 static void draw_enrollment(struct screen_panel *p)
 {
     char text[128]; /* 拼接编号和倒计时。 */
@@ -248,6 +272,9 @@ static void draw_enrollment(struct screen_panel *p)
     enroll_button(p,526,510,236,e->pending||e->pid?"登记进行中":"开始 20 秒登记",1); /* 单次显式开始。 */
 }
 
+/* 作用  绘制人物、时间和逐句文字。
+ * 输入  含对话记录及页码的面板。
+ * 输出  更新对话详情画布，无返回值。 */
 static void draw_dialogue(struct screen_panel *p)
 {
     char label[180]; /* 格式化本页时间和人物。 */
@@ -269,6 +296,9 @@ static void draw_dialogue(struct screen_panel *p)
     enroll_button(p,730,510,150,"停止播放",0); /* 仅停止本地输出。 */
 }
 
+/* 作用  根据当前页面绘制完整逻辑画布。
+ * 输入  面板及其中的列表、登记或对话状态。
+ * 输出  更新画布，无返回值。 */
 static void panel_draw(struct screen_panel *panel)
 {
     char text[96]; /* 保存已格式化的页号、日期和时长文本。 */
@@ -326,6 +356,9 @@ static void panel_draw(struct screen_panel *panel)
     }
 }
 
+/* 作用  将逻辑画布上的点击位置转换为操作。
+ * 输入  面板、点击横纵坐标。
+ * 输出  返回命中的操作枚举，空白处返回 PANEL_NONE。 */
 static enum panel_action panel_click(const struct screen_panel *panel,int x, int y)
 {
     size_t i; /* 在固定按钮表里寻找命中项。 */
@@ -362,6 +395,9 @@ static enum panel_action panel_click(const struct screen_panel *panel,int x, int
     return PANEL_NONE; /* 空白位置不会改变页面。 */
 }
 
+/* 作用  将键盘字符映射为面板操作。
+ * 输入  单个输入字符。
+ * 输出  返回对应操作，无映射时返回 PANEL_NONE。 */
 static enum panel_action panel_key(char key)
 {
     if ('1' <= key && '5' >= key) /* 数字键对应当前页可见的五条 WAV。 */
@@ -383,6 +419,9 @@ static enum panel_action panel_key(char key)
     }
 }
 
+/* 作用  创建面板并准备画布、字体、录音列表和输入。
+ * 输入  面板输出地址、录音根、字体路径及可选触摸设备。
+ * 输出  成功返回 0 并交付面板，由调用者关闭，失败返回 -1。 */
 int screen_panel_open(struct screen_panel **result, const char *root, const char *font, const char *touch)
 {
     struct screen_panel *panel; /* 初始化完成后才把指针交给 main。 */
@@ -424,11 +463,17 @@ fail:
     return -1; /* 界面未启动。 */
 }
 
+/* 作用  设置面板所用接收程序、眼镜和播放等配置。
+ * 输入  面板及选项结构。
+ * 输出  更新面板配置，无返回值。 */
 void screen_panel_set_options(struct screen_panel *panel, const struct screen_panel_options *options)
 {
     panel->options = *options; /* main 中的参数与面板生命周期一致。 */
 }
 
+/* 作用  回收面板持有的进程、设备、字体与画布。
+ * 输入  面板指针。
+ * 输出  释放面板，无返回值。 */
 void screen_panel_close(struct screen_panel *panel)
 {
     if (NULL == panel) /* 未创建时无需释放。 */
@@ -445,6 +490,9 @@ void screen_panel_close(struct screen_panel *panel)
     free(panel); /* 最后释放画布所在的内存。 */
 }
 
+/* 作用  把逻辑面板映射到实际显示缓冲区。
+ * 输入  面板、目标像素、行跨度及输出宽高。
+ * 输出  在目标缓冲区写出页面，无返回值。 */
 void screen_panel_paint(struct screen_panel *panel, uint32_t *pixels, uint32_t pitch, unsigned int width, unsigned int height)
 {
     unsigned int x, y, sx, sy; /* 对应物理像素和逻辑像素。 */
@@ -461,6 +509,9 @@ void screen_panel_paint(struct screen_panel *panel, uint32_t *pixels, uint32_t p
     }
 }
 
+/* 作用  把当前面板导出为可离线检查的 PPM。
+ * 输入  面板及输出文件路径。
+ * 输出  成功生成预览返回 0，写入或关闭失败返回 -1。 */
 int screen_panel_preview(struct screen_panel *panel, const char *path)
 {
     FILE *out; /* 预览文件使用带缓冲的标准 C 文件接口。 */
@@ -497,6 +548,9 @@ close_file:
     return ret; /* 由命令行转换为进程退出码。 */
 }
 
+/* 作用  执行当前页面允许的操作。
+ * 输入  面板及用户操作枚举。
+ * 输出  更新页面或启动相应接收、登记、播放流程，无返回值。 */
 static void panel_apply(struct screen_panel *panel, enum panel_action action)
 {
     size_t item; /* 本页被用户选中的录音位置。 */
@@ -602,6 +656,9 @@ static void panel_apply(struct screen_panel *panel, enum panel_action action)
     }
 }
 
+/* 作用  处理触摸、键盘和子进程事件并刷新画面。
+ * 输入  面板、显示缓冲、行跨度、宽高及停止标志。
+ * 输出  正常退出返回 0，事件处理失败返回 -1。 */
 int screen_panel_loop(struct screen_panel *panel, uint32_t *pixels, uint32_t pitch, unsigned int width, unsigned int height, const volatile sig_atomic_t *stop)
 {
     struct pollfd fds[3] = {{.fd = -1, .events = POLLIN}, {.fd = -1, .events = POLLIN},
@@ -692,6 +749,9 @@ int screen_panel_loop(struct screen_panel *panel, uint32_t *pixels, uint32_t pit
     return 0; /* 用户正常退出或收到结束信号。 */
 }
 
+/* 作用  通过 fbdev 运行交互面板。
+ * 输入  面板、帧缓冲设备路径及停止标志。
+ * 输出  正常退出返回 0，设备或显示失败返回 -1。 */
 int screen_panel_fb(struct screen_panel *panel, const char *path, const volatile sig_atomic_t *stop)
 {
     struct screen_fb fb; /* 保存内核报告的格式和可见页。 */

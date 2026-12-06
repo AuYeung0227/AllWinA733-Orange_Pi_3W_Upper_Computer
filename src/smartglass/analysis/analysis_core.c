@@ -5,6 +5,9 @@
 #include <stdlib.h> /* 管理线性音频缓冲区。 */
 #include <string.h> /* 比较 RIFF 块名。 */
 
+/* 作用  读取 WAV 中的小端整数。
+ * 输入  bytes 为字段首字节，count 为字节数。
+ * 输出  返回拼合后的无符号数。 */
 static uint32_t little_endian(const unsigned char *bytes, int count)
 {
     uint32_t value = 0; /* 联合小端序字节时逐步累积。 */
@@ -15,6 +18,9 @@ static uint32_t little_endian(const unsigned char *bytes, int count)
     return value; /* 数值转换不依赖宿主字节序或对齐。 */
 }
 
+/* 作用  把完整录音读成模型使用的浮点采样。
+ * 输入  已打开的 WAV 流 input，接收音频和长度的地址。
+ * 输出  成功返回 0，audio 交给调用者释放，count 为采样数。失败返回 -1。 */
 int analysis_read_wav(FILE *input, float **audio, int32_t *count)
 {
     long data_start; /* 真实 PCM 偏移，兼容带有扩展块的 SD WAV。 */
@@ -29,6 +35,9 @@ int analysis_read_wav(FILE *input, float **audio, int32_t *count)
     return analysis_read_window(input,data_start,data_length,audio,count); /* 原有短录音入口继续限制单次内存。 */
 }
 
+/* 作用  按窗口读取指定的 PCM 数据。
+ * 输入  输入流、数据起始字节 data_start 和字节数 data_length。
+ * 输出  成功返回 0 并填入 audio、count，音频由调用者释放。失败返回 -1。 */
 int analysis_read_window(FILE *input,long data_start,uint32_t data_length,float **audio,int32_t *count)
 {
     unsigned char samples[4096]; /* 每次只读取一个小块样本。 */
@@ -69,6 +78,9 @@ malformed:
     return -1; /* 调用者输出明确的 WAV 读取失败。 */
 }
 
+/* 作用  把有效语音区间裁剪并切成可解码的短段。
+ * 输入  区间数组、容量、已用数量、起止采样位置和音频上限。
+ * 输出  更新 spans 和 count，返回 0，容量不足等错误返回 -1。 */
 int analysis_append_spans(struct analysis_span *spans, size_t capacity, size_t *count,
                           int64_t begin, int64_t end, int32_t limit)
 {
@@ -100,6 +112,9 @@ int analysis_append_spans(struct analysis_span *spans, size_t capacity, size_t *
     return 0; /* 短段可以被忽略，其他有效片段已记录。 */
 }
 
+/* 作用  按发言区间覆盖程度给语音段分配匿名说话人。
+ * 输入  目标 span、各人发言区间 turns 及其数量。
+ * 输出  返回匿名编号，证据不足返回 -1。 */
 int analysis_speaker(const struct analysis_span *span, const struct analysis_turn *turns, size_t count)
 {
     int32_t covered[ANALYSIS_MAX_SPEAKERS] = {0}; /* 记录每名说话人对识别片段的覆盖。 */
@@ -140,6 +155,9 @@ int analysis_speaker(const struct analysis_span *span, const struct analysis_tur
     return winner; /* 标签仅表示当前录音的声源编号。 */
 }
 
+/* 作用  把 UTF-8 文本转义为合法的 JSON 字符串。
+ * 输入  输出流 out 和待写文本 value。
+ * 输出  写入带引号的字符串，成功返回 0，写失败返回 -1。 */
 int analysis_json_string(FILE *out, const char *value)
 {
     const unsigned char *p = (const unsigned char *)value; /* 逐字节转义 JSON 需要处理的字符。 */

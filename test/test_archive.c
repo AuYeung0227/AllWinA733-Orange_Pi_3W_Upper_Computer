@@ -23,8 +23,14 @@ static int mock_space; /* 仅在指定时段用虚拟容量替代真实剩余量
 static fsblkcnt_t mock_free_blocks; /* 合成的普通用户可用块数。 */
 static unsigned int drop_after; /* 归零后从下一次查询开始降低容量。 */
 
+/* 作用  让测试包装函数调用系统原有的空间查询。
+ * 输入  打开的描述符和文件系统信息输出地址。
+ * 输出  成功填写统计值返回 0，失败返回 -1。 */
 int __real_fstatvfs(int fd, struct statvfs *st); /* 链接器使用真实 libc 接口查询当前测试分区。 */
 
+/* 作用  按用例模拟剩余空间下降。
+ * 输入  归档描述符和文件系统信息输出地址。
+ * 输出  返回底层查询状态，模拟开启时改写可用块数。 */
 int __wrap_fstatvfs(int fd, struct statvfs *st)
 {
     int ret = __real_fstatvfs(fd, st); /* 保留真实文件系统单位和其他属性。 */
@@ -39,6 +45,9 @@ int __wrap_fstatvfs(int fd, struct statvfs *st)
     return ret; /* 不占用实际磁盘空间。 */
 }
 
+/* 作用  生成归档测试使用的 Opus 帧。
+ * 输入  测试包输出缓冲区。
+ * 输出  写入包并返回编码字节数。 */
 static int encode_packet(uint8_t *packet)
 {
     OpusEncoder *encoder; /* 仅编码合成 PCM。 */
@@ -53,6 +62,9 @@ static int encode_packet(uint8_t *packet)
     return length; /* 调用者另行填入序列号和三个包头字节。 */
 }
 
+/* 作用  模拟采集中途退出供恢复测试。
+ * 输入  录音根、同步描述符和实时时间值。
+ * 输出  在临时目录写入未正常收尾的归档并通知测试父进程。 */
 static void write_until_interrupted(const char *root, int stop_fd, int64_t real)
 {
     struct recording *recording = NULL; /* 使用正式的接收队列和文件线程。 */
@@ -71,6 +83,9 @@ static void write_until_interrupted(const char *root, int stop_fd, int64_t real)
     _exit(0); /* 已取得的数据由主测试检查。 */
 }
 
+/* 作用  构造测试时间对应的归档文件名。
+ * 输入  输出缓冲区和容量、根目录、文件名与时间。
+ * 输出  写入可用于检查的路径，无返回值。 */
 static void clip_path(char *result, size_t capacity, const char *root, const char *file, int64_t now)
 {
     struct tm local; /* 文件名和接收端一样按板子本地时间命名。 */
@@ -84,6 +99,9 @@ static void clip_path(char *result, size_t capacity, const char *root, const cha
     assert(0 < length && (size_t)length < capacity); /* 路径完整时才访问文件。 */
 }
 
+/* 作用  验证录音写入期间再次检查剩余空间。
+ * 输入  临时录音根和测试时间。
+ * 输出  用断言核查低空间时的写入与收尾，无返回值。 */
 static void verify_periodic_reserve(const char *root, int64_t now)
 {
     struct recording *recording = NULL; /* 使用实际文件线程测试运行中的容量检查。 */
@@ -111,6 +129,9 @@ static void verify_periodic_reserve(const char *root, int64_t now)
     mock_space = 0; /* 恢复真实容量统计，供后续用例使用。 */
 }
 
+/* 作用  检查断电恢复、校验错误、归档锁和低空间处理。
+ * 输入  命令行指定的临时根目录。
+ * 输出  通过返回 0，断言失败终止。 */
 int main(int argc, char **argv)
 {
     char pending[4096], checkpoint[4096], recovered[4096]; /* 仅访问测试使用的片段。 */

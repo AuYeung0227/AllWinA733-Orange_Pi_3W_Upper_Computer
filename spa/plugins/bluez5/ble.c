@@ -17,6 +17,9 @@
 #define CHARACTERISTIC "org.bluez.GattCharacteristic1" /* GATT 特征读写接口。 */
 #define PROPERTIES "org.freedesktop.DBus.Properties" /* 标准属性读取接口。 */
 
+/* 作用  提交一次阻塞式 BlueZ 方法调用并处理总线错误。
+ * 输入  连接 link 和待发送消息 message，本函数接管该消息。
+ * 输出  返回由调用者释放的回复消息，失败返回 NULL。 */
 static DBusMessage *call(struct ble_link *link, DBusMessage *message)
 {
     DBusError error; /* 总线错误不能通过 errno 解释。 */
@@ -36,11 +39,17 @@ static DBusMessage *call(struct ble_link *link, DBusMessage *message)
     return reply; /* NULL 表示请求没有成功回复。 */
 }
 
+/* 作用  调用没有参数的 BlueZ 方法。
+ * 输入  连接、对象路径、接口名和方法名。
+ * 输出  返回待释放的回复消息，失败返回 NULL。 */
 static DBusMessage *simple_call(struct ble_link *link, const char *path, const char *interface, const char *method)
 {
     return call(link, dbus_message_new_method_call(BLUEZ, path, interface, method)); /* 只用于当前 BlueZ 模块的无参数方法。 */
 }
 
+/* 作用  执行只需确认成功与否的无参方法。
+ * 输入  连接、对象路径、接口及方法。
+ * 输出  处理并释放回复，成功返回 0，失败返回 -1。 */
 static int empty_method(struct ble_link *link, const char *path, const char *interface, const char *method)
 {
     DBusMessage *reply = simple_call(link, path, interface, method); /* 获取标准空参数调用结果。 */
@@ -51,6 +60,9 @@ static int empty_method(struct ble_link *link, const char *path, const char *int
     return 0; /* 方法已回复，业务完成仍以实际状态为准。 */
 }
 
+/* 作用  经 D-Bus 读取设备或控制器的布尔属性。
+ * 输入  连接、对象路径、接口名及属性名。
+ * 输出  返回 1 或 0 表示属性值，读取失败返回 -1。 */
 static int get_boolean(struct ble_link *link, const char *path, const char *interface, const char *name)
 {
     DBusMessage *message = NULL, *reply = NULL; /* 当前调用独占的请求和回复。 */
@@ -79,6 +91,9 @@ static int get_boolean(struct ble_link *link, const char *path, const char *inte
     return result; /* 读取失败返回 -1。 */
 }
 
+/* 作用  在 BlueZ 接口字典中找到指定属性。
+ * 输入  接口迭代器、接口名、属性名及接收位置 result。
+ * 输出  找到返回 1 并填写迭代器，否则返回 0。 */
 static int property(DBusMessageIter interfaces, const char *interface, const char *name, DBusMessageIter *result)
 {
     DBusMessageIter items, entry, props, item, variant; /* 逐层读取 a{sa{sv}}，不访问迭代器内部字段。 */
@@ -110,6 +125,9 @@ static int property(DBusMessageIter interfaces, const char *interface, const cha
     return 0; /* 对象未提供所需属性。 */
 }
 
+/* 作用  从接口属性中借用字符串值。
+ * 输入  接口迭代器、接口名和属性名。
+ * 输出  返回由原消息持有的字符串，不存在或类型不符返回 NULL。 */
 static const char *string_property(DBusMessageIter interfaces, const char *interface, const char *name)
 {
     DBusMessageIter value; /* 指向属性的实际值。 */
@@ -125,6 +143,9 @@ static const char *string_property(DBusMessageIter interfaces, const char *inter
     return text; /* 调用点须在释放原消息前使用。 */
 }
 
+/* 作用  取得 BlueZ 当前管理的对象集合。
+ * 输入  连接 link 及接收对象迭代器的 items。
+ * 输出  返回持有迭代器数据的消息，调用者用完释放，失败返回 NULL。 */
 static DBusMessage *objects(struct ble_link *link, DBusMessageIter *items)
 {
     DBusMessage *reply = simple_call(link, "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects"); /* 获取服务与设备快照。 */
@@ -141,6 +162,9 @@ static DBusMessage *objects(struct ble_link *link, DBusMessageIter *items)
     return reply; /* 调用方遍历完毕后释放。 */
 }
 
+/* 作用  拆出对象路径和对应的接口字典。
+ * 输入  表示单个对象的 item、接收接口迭代器的地址。
+ * 输出  返回消息内的路径并填写 interfaces。 */
 static const char *object_fields(DBusMessageIter item, DBusMessageIter *interfaces)
 {
     DBusMessageIter fields; /* 当前字典项中的对象路径和接口数组。 */
@@ -153,6 +177,9 @@ static const char *object_fields(DBusMessageIter item, DBusMessageIter *interfac
     return path; /* 消息释放前路径有效。 */
 }
 
+/* 作用  确认目标设备对象已进入 BlueZ 缓存。
+ * 输入  含目标设备路径的连接上下文 link。
+ * 输出  发现返回 1，尚未发现返回 0，查询失败返回 -1。 */
 static int device_known(struct ble_link *link)
 {
     DBusMessageIter items, interfaces; /* 对象和接口遍历位置。 */
@@ -172,6 +199,9 @@ static int device_known(struct ble_link *link)
     return found; /* 返回目标是否存在。 */
 }
 
+/* 作用  在选定适配器上启动 LE 发现。
+ * 输入  已打开的 BlueZ 连接 link。
+ * 输出  成功返回 0 并记录发现状态，失败返回 -1。 */
 static int start_discovery(struct ble_link *link)
 {
     DBusMessage *message = NULL, *reply = NULL; /* 发现过滤器的请求与回复。 */
@@ -205,6 +235,9 @@ static int start_discovery(struct ble_link *link)
     return 0; /* 扫描已经启动。 */
 }
 
+/* 作用  停止本连接发起的发现会话。
+ * 输入  连接上下文 link。
+ * 输出  清理发现状态，无返回值。 */
 static void stop_discovery(struct ble_link *link)
 {
     if (link->discovering) { /* 仅释放自己的发现会话。 */
@@ -213,6 +246,9 @@ static void stop_discovery(struct ble_link *link)
     }
 }
 
+/* 作用  按广播服务或设备名筛选眼镜候选。
+ * 输入  一个设备的 BlueZ 接口及属性。
+ * 输出  候选返回 1，否则返回 0。 */
 static int compatible(DBusMessageIter interfaces)
 {
     DBusMessageIter value, items; /* 设备广告中的 UUID 数组。 */
@@ -233,6 +269,9 @@ static int compatible(DBusMessageIter interfaces)
     return 0; /* 没有兼容的广告信息。 */
 }
 
+/* 作用  打开系统总线并核对目标蓝牙控制器。
+ * 输入  待初始化的 link 及适配器名 adapter。
+ * 输出  成功填入 link 并返回 0，失败返回 -1。 */
 int ble_open(struct ble_link *link, const char *adapter)
 {
     DBusError error; /* 系统总线连接错误。 */
@@ -264,6 +303,9 @@ int ble_open(struct ble_link *link, const char *adapter)
     return 0; /* 仅表示控制器和总线初始化成功。 */
 }
 
+/* 作用  限时发现并列出兼容的眼镜。
+ * 输入  连接、最长扫描秒数、停止标志。
+ * 输出  打印候选设备，成功返回 0，总线或发现操作失败返回 -1。 */
 int ble_scan(struct ble_link *link, unsigned int seconds, const volatile sig_atomic_t *stop)
 {
     DBusMessageIter items, interfaces; /* 扫描结束后遍历对象快照。 */
@@ -298,6 +340,9 @@ int ble_scan(struct ble_link *link, unsigned int seconds, const volatile sig_ato
     return 0; /* 扫描流程完成，不代表已经连接。 */
 }
 
+/* 作用  解析眼镜服务并核对 GATT 特征归属。
+ * 输入  已连接设备的 link。
+ * 输出  填入音频、编码和控制等特征路径，成功返回 0，特征缺失或歧义返回 -1。 */
 static int find_characteristics(struct ble_link *link)
 {
     DBusMessageIter items, interfaces, saved; /* 两次遍历同一对象快照。 */
@@ -355,6 +400,9 @@ fail:
     return -1; /* 将错误交给连接清理。 */
 }
 
+/* 作用  调用附带空选项字典的 GATT 方法。
+ * 输入  连接、特征路径和方法名。
+ * 输出  返回调用者需释放的回复消息，失败返回 NULL。 */
 static DBusMessage *dictionary_method(struct ble_link *link, const char *path, const char *method)
 {
     DBusMessage *message = dbus_message_new_method_call(BLUEZ, path, CHARACTERISTIC, method); /* 构造只含空选项字典的方法。 */
@@ -371,8 +419,14 @@ static DBusMessage *dictionary_method(struct ble_link *link, const char *path, c
     return call(link, message); /* call 接管请求，调用点持有回复。 */
 }
 
+/* 作用  构造带响应的特征写入消息。
+ * 输入  特征路径 path、数据 data 和字节数 count。
+ * 输出  返回尚未发送的消息，分配或编码失败返回 NULL。 */
 static DBusMessage *write_request(const char *path, const uint8_t *data, int count); /* 同步握手与异步控制共用 ATT 请求构造。 */
 
+/* 作用  以 Write Request 写入一段特征值并等待答复。
+ * 输入  连接、特征路径、字节缓冲及其长度。
+ * 输出  写入获应答返回 0，构造或发送失败返回 -1。 */
 static int write_value(struct ble_link *link, const char *path, const uint8_t *data, int count)
 {
     DBusMessage *reply = call(link, write_request(path, data, count)); /* 初始化期间等待眼镜接收写入。 */
@@ -383,6 +437,9 @@ static int write_value(struct ble_link *link, const char *path, const uint8_t *d
     return 0; /* 应用状态仍需读回。 */
 }
 
+/* 作用  按请求号核验加密管理握手或采集授权回执。
+ * 输入  连接、要查询或设置的授权值、请求号及停止标志。
+ * 输出  返回固件确认的许可值 0 或 1，失败返回 -1。 */
 static int capture_exchange(struct ble_link *link, int capture, uint8_t id, const volatile sig_atomic_t *stop)
 {
     uint8_t request[] = {0x0c, id, 0, 0}; /* 请求号是小端两字节，查询时只发送前三个字节。 */
@@ -439,6 +496,9 @@ static int capture_exchange(struct ble_link *link, int capture, uint8_t id, cons
     return allowed; /* 返回确认的许可供手动录音检查。 */
 }
 
+/* 作用  在订阅音频前处理配对、身份握手和采集许可。
+ * 输入  连接、是否配对、采集授权选项及停止标志。
+ * 输出  就绪返回 0，失败返回 -1，适用时将许可写入 link。 */
 static int prepare_capture(struct ble_link *link, int pair, int capture, const volatile sig_atomic_t *stop)
 {
     const uint8_t handshake = 0x36; /* 请求固件为当前连接开启加密采集会话。 */
@@ -474,6 +534,9 @@ static int prepare_capture(struct ble_link *link, int pair, int capture, const v
     return 0; /* 允许继续取得音频通知与实际 MTU。 */
 }
 
+/* 作用  接管 BlueZ 提供的音频通知通道。
+ * 输入  已定位音频特征的 link。
+ * 输出  将通知描述符及实际 MTU 放入 link，成功返回 0，失败返回 -1。 */
 static int acquire_audio(struct ble_link *link)
 {
     DBusMessage *reply = NULL; /* 先读取编码，再取得通知 FD。 */
@@ -535,6 +598,9 @@ codec_fail:
     return -1; /* 不订阅未知编码。 */
 }
 
+/* 作用  建立指定眼镜连接并按请求准备采集或撤权。
+ * 输入  连接、设备地址、配对与采集选项、停止标志。
+ * 输出  成功返回 0，失败返回 -1，订阅成功时 link 持有通知通道。 */
 int ble_connect(struct ble_link *link, const char *address, int pair, int capture, const volatile sig_atomic_t *stop)
 {
     char normalized[18] = {0}; /* BlueZ 路径使用下划线分隔的大写地址。 */
@@ -601,6 +667,9 @@ int ble_connect(struct ble_link *link, const char *address, int pair, int captur
     return 0; /* 音频链路已准备。 */
 }
 
+/* 作用  构造带响应的特征写入消息。
+ * 输入  特征路径 path、数据 data 和字节数 count。
+ * 输出  返回尚未发送的消息，分配或编码失败返回 NULL。 */
 static DBusMessage *write_request(const char *path, const uint8_t *data, int count)
 {
     DBusMessage *message = NULL; /* 控制请求由当前调用创建并释放。 */
@@ -630,6 +699,9 @@ static DBusMessage *write_request(const char *path, const uint8_t *data, int cou
     return message; /* 发送函数接管完整请求。 */
 }
 
+/* 作用  异步发出一个眼镜控制字节。
+ * 输入  已连接的 link 和命令字节 command。
+ * 输出  成功挂起待确认请求返回 0，不能发送返回 -1。 */
 int ble_control(struct ble_link *link, uint8_t command)
 {
     DBusMessage *message; /* 当前控制的单字节有响应写入。 */
@@ -651,6 +723,9 @@ int ble_control(struct ble_link *link, uint8_t command)
     return 0; /* 仅表示控制已进入发送队列。 */
 }
 
+/* 作用  轮询前一次异步控制写入的结果。
+ * 输入  保存待处理请求的 link。
+ * 输出  应答成功返回 1，尚无结果返回 0，应答失败返回 -1。 */
 int ble_control_result(struct ble_link *link)
 {
     DBusMessage *reply = NULL; /* 接收已经完成的异步回复。 */
@@ -672,6 +747,9 @@ int ble_control_result(struct ble_link *link)
     return ret; /* 不因控制失败隐式停止或重发录音。 */
 }
 
+/* 作用  在管理特征上写请求并读取相同序号的应答。
+ * 输入  连接、请求及长度、负载缓冲及容量、长度输出地址。
+ * 输出  有效回复返回固件状态并填入 payload、length，通讯失败返回 -1。 */
 int ble_manage(struct ble_link *link, const uint8_t *request, int bytes, uint8_t *payload, int capacity, int *length)
 {
     DBusMessage *reply; /* 每次管理读取都持有独立响应。 */
@@ -712,6 +790,9 @@ int ble_manage(struct ble_link *link, const uint8_t *request, int bytes, uint8_t
     return -1; /* 不声称眼镜提交成功。 */
 }
 
+/* 作用  释放本程序持有的发现、通知、连接和总线资源。
+ * 输入  蓝牙会话 link。
+ * 输出  无返回值，已取得的资源由此回收。 */
 void ble_close(struct ble_link *link)
 {
     if (NULL != link->pending_control) { /* 退出时可能仍有未确定的控制结果。 */

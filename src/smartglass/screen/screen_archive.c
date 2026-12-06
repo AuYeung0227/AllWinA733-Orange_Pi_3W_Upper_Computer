@@ -8,6 +8,9 @@
 #include "wav_layout.h" /* SD 录音含扩展 RIFF 块，需要按真实偏移读取。 */
 #include <time.h> /* 对 SD 副本按本地入库时间排序。 */
 
+/* 作用  按归档目录的命名模式筛选条目。
+ * 输入  待检查的名称和命名模式。
+ * 输出  匹配返回 1，其余返回 0。 */
 static int archive_matches(const char *name, const char *pattern)
 {
     size_t i; /* 分别比较每个固定字符和数字位置。 */
@@ -25,11 +28,17 @@ static int archive_matches(const char *name, const char *pattern)
     return 1; /* 目录名可以安全用于固定布局和排序。 */
 }
 
+/* 作用  读取 WAV 头中的小端字段。
+ * 输入  指向连续四字节的指针。
+ * 输出  返回换算后的 32 位无符号数。 */
 static uint32_t archive_u32(const uint8_t *data)
 {
     return (uint32_t)data[0] | ((uint32_t)data[1] << 8) | ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24); /* WAV 数值按小端解码，与 CPU 对齐方式无关。 */
 }
 
+/* 作用  从片段目录打开并验证实时录音。
+ * 输入  目录描述符、恢复文件标记和字节数输出地址。
+ * 输出  成功返回定位到 PCM 正文的描述符并填写长度，由调用者关闭，失败返回 -1。 */
 int screen_archive_wav_in(int dir, int recovered, uint32_t *pcm_bytes)
 {
     uint8_t header[44]; /* 本上位机生成的标准 PCM WAV 头。 */
@@ -71,6 +80,9 @@ out:
     return -1; /* 目录遍历可以跳过这一条。 */
 }
 
+/* 作用  按时间从新到旧插入一条录音。
+ * 输入  列表、容量、现有条数地址和候选条目。
+ * 输出  原地更新列表与条数，满时只保留较新的条目。 */
 static void archive_insert(struct screen_recording *items, size_t capacity, size_t *count, const struct screen_recording *item)
 {
     size_t at = 0; /* 在按时间降序排列的数组中寻找插入位置。 */
@@ -85,6 +97,9 @@ static void archive_insert(struct screen_recording *items, size_t capacity, size
     items[at] = *item; /* 只复制片段名和时长，不持有文件句柄。 */
 }
 
+/* 作用  收集某一天目录中的有效录音。
+ * 输入  根目录描述符、日期目录名、目标数组、容量和条数地址。
+ * 输出  将片段并入列表，成功返回 0，遍历失败返回 -1。 */
 static int archive_date(int root, const char *name, struct screen_recording *items, size_t capacity, size_t *count)
 {
     struct screen_recording item = {0}; /* 重用一条候选录音记录。 */
@@ -137,6 +152,9 @@ static int archive_date(int root, const char *name, struct screen_recording *ite
     return 0; /* 该日期查询完成。 */
 }
 
+/* 作用  检查 SD 补传文件名是否符合固件约定。
+ * 输入  目录项名称。
+ * 输出  符合字符、长度和扩展名规则返回 1，其余返回 0。 */
 static int sd_name(const char *name)
 {
     size_t size=strlen(name); /* 固件只发布有限长度的 ASCII 文件名。 */
@@ -144,6 +162,9 @@ static int sd_name(const char *name)
     return strspn(name,"abcdefghijklmnopqrstuvwxyz0123456789_")==size-4; /* 仅允许固件文件基名。 */
 }
 
+/* 作用  打开 SD 补传文件并定位真实音频数据块。
+ * 输入  目录描述符、文件名、数据长度及文件属性输出地址。
+ * 输出  成功填写属性与长度并返回调用者负责关闭的描述符，失败返回 -1。 */
 static int sd_open(int dir,const char *name,uint32_t *bytes,struct stat *info)
 {
     long start=0; /* 实际 PCM 起点可能在 512 字节边界。 */
@@ -161,6 +182,9 @@ static int sd_open(int dir,const char *name,uint32_t *bytes,struct stat *info)
     return result; /* 当前读位置为样本零。 */
 }
 
+/* 作用  将补传目录中的录音加入屏幕列表。
+ * 输入  根目录描述符、列表、容量和条数地址。
+ * 输出  更新列表，目录缺失或成功返回 0，访问错误返回 -1。 */
 static int archive_sd(int root,struct screen_recording *items,size_t capacity,size_t *count)
 {
     int fd=openat(root,"SD",O_RDONLY|O_NOFOLLOW|O_DIRECTORY|O_CLOEXEC); /* 目录在首次补传后建立。 */
@@ -190,6 +214,9 @@ static int archive_sd(int root,struct screen_recording *items,size_t capacity,si
     return rc; /* 返回本轮读取结果。 */
 }
 
+/* 作用  读取实时归档和 SD 补传录音供面板浏览。
+ * 输入  录音根路径、输出数组、容量和条数地址。
+ * 输出  填写按时间排序的条目和数量，成功或根目录尚未创建返回 0，错误返回 -1。 */
 int screen_archive_read(const char *root, struct screen_recording *items, size_t capacity, size_t *count)
 {
     DIR *days; /* 根目录流。 */
@@ -221,6 +248,9 @@ int screen_archive_read(const char *root, struct screen_recording *items, size_t
     return 0; /* 最近录音按时间降序保存在数组中。 */
 }
 
+/* 作用  按列表条目重新打开并检查选中的录音。
+ * 输入  录音根、条目、PCM 字节数输出地址。
+ * 输出  成功返回可读的 PCM 描述符并填写字节数，由调用者关闭，失败返回 -1。 */
 int screen_archive_open(const char *root, const struct screen_recording *item, uint32_t *bytes)
 {
     int root_fd, day_fd, clip_fd, wav_fd = -1, error; /* 逐级获得目录句柄，保留首次失败原因。 */

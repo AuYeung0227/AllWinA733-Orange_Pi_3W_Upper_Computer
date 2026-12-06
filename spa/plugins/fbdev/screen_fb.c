@@ -6,6 +6,9 @@
 #include <unistd.h> /* 关闭设备描述符。 */
 #include "screen_fb.h" /* 声明屏幕设备数据及操作。 */
 
+/* 作用  检查帧缓冲像素格式是否可以绘制。
+ * 输入  已取得设备参数的帧缓冲结构。
+ * 输出  支持返回 1，其余返回 0。 */
 static int screen_fb_supported(const struct screen_fb *screen)
 {
     const struct fb_var_screeninfo *var = &screen->var; /* 读取驱动返回的可变参数。 */
@@ -45,6 +48,9 @@ static int screen_fb_supported(const struct screen_fb *screen)
     return 1; /* 几何、映射范围和颜色布局均可处理。 */
 }
 
+/* 作用  打开 fbdev 并按需要映射显存。
+ * 输入  待填充的帧缓冲结构、设备路径和绘制标记。
+ * 输出  成功填入设备参数和资源并返回 0，失败返回 -1。 */
 int screen_fb_open(struct screen_fb *screen, const char *path, int draw)
 {
     *screen = (struct screen_fb){.fd = -1, .base = MAP_FAILED}; /* 建立失败时也能清理的初始状态。 */
@@ -85,6 +91,9 @@ out:
     return -1; /* 退出并保留上面打印的具体诊断。 */
 }
 
+/* 作用  按设备位域换算一个颜色分量。
+ * 输入  8 位颜色值和位域描述。
+ * 输出  返回移至目标位域的像素分量。 */
 static uint32_t screen_fb_channel(unsigned int value, const struct fb_bitfield *field)
 {
     uint32_t max; /* 保存该通道能表示的最大值。 */
@@ -95,6 +104,9 @@ static uint32_t screen_fb_channel(unsigned int value, const struct fb_bitfield *
     return ((value * max + 127) / 255) << field->offset; /* 把 8 位颜色四舍五入缩放到目标位域。 */
 }
 
+/* 作用  按实际像素格式向显存绘制测试图。
+ * 输入  已映射的帧缓冲。
+ * 输出  原地写入测试图，无返回值。 */
 void screen_fb_pattern(const struct screen_fb *screen)
 {
     static const unsigned int rgb[] = {0xffffff, 0xffff00, 0x00ffff, 0x00ff00, 0xff00ff, 0xff0000, 0x0000ff, 0x000000}; /* 按从左到右的顺序显示常用测试色。 */
@@ -126,6 +138,9 @@ void screen_fb_pattern(const struct screen_fb *screen)
     }
 }
 
+/* 作用  解除显存映射并关闭帧缓冲设备。
+ * 输入  待关闭的帧缓冲结构。
+ * 输出  成功返回 0，资源释放失败返回 -1。 */
 int screen_fb_close(struct screen_fb *screen)
 {
     int ret = 0; /* 记录是否有资源释放失败。 */

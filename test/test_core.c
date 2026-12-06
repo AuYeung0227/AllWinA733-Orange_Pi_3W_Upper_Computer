@@ -10,11 +10,17 @@
 #include "protocol.h" /* 被测纯协议函数。 */
 #include "recording.h" /* 被测真实后台录音流程。 */
 
+/* 作用  读取合成 WAV 中的小端计数字段。
+ * 输入  连续四个字节。
+ * 输出  返回 32 位无符号字段值。 */
 static uint32_t u32(const uint8_t *data)
 {
     return (uint32_t)data[0] | ((uint32_t)data[1] << 8) | ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24); /* 独立读取 WAV 小端值。 */
 }
 
+/* 作用  核验临时目录中的片段和 WAV 样本数。
+ * 输入  测试录音根目录。
+ * 输出  通过断言校验归档结果，无返回值。 */
 static void inspect_recordings(const char *root)
 {
     DIR *days = opendir(root), *clips = NULL; /* 查找后台实际建立的文件夹。 */
@@ -67,6 +73,9 @@ static void inspect_recordings(const char *root)
     assert(3 == files && 5 == frames); /* 缺包/重复/倒序/坏包后只保存五个真正的新包。 */
 }
 
+/* 作用  运行音频序号、分段和写盘的回归。
+ * 输入  命令行指定的临时根目录。
+ * 输出  通过返回 0，断言失败终止。 */
 int main(int argc, char **argv)
 {
     OpusEncoder *encoder = NULL; /* 仅为测试生成固定单声道音频。 */

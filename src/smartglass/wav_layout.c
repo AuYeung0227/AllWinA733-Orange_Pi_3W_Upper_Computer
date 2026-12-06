@@ -3,6 +3,9 @@
 #include <string.h> /* 区分格式、资料和 PCM 块。 */
 #define ANALYSIS_RATE 16000 /* 眼镜与板上模型共用的采样率。 */
 
+/* 作用  解读 RIFF 字段中的小端整数。
+ * 输入  字节指针及读取字节数。
+ * 输出  返回拼接出的无符号值。 */
 static uint32_t little_endian(const unsigned char *bytes, int count)
 {
     uint32_t value = 0; /* 联合小端序字节时逐步累积。 */
@@ -13,6 +16,9 @@ static uint32_t little_endian(const unsigned char *bytes, int count)
     return value; /* 数值转换不依赖宿主字节序或对齐。 */
 }
 
+/* 作用  在 RIFF/WAVE 文件中定位受支持的 PCM 数据块。
+ * 输入  可定位的已打开文件流、偏移及字节数输出地址。
+ * 输出  成功填入 PCM 起点和长度返回 0，结构、格式或读取有误返回 -1。 */
 int wav_layout(FILE *input,long *offset,uint32_t *bytes)
 {
     unsigned char header[16]; /* 读取 RIFF、PCM 头及未知块长度。 */

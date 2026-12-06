@@ -9,6 +9,9 @@
 static struct fb_fix_screeninfo fix; /* 模拟驱动返回的固定参数。 */
 static struct fb_var_screeninfo var; /* 模拟驱动返回的可变参数。 */
 
+/* 作用  向帧缓冲用例提供模拟设备参数。
+ * 输入  描述符、ioctl 请求和结果地址。
+ * 输出  填写对应的屏幕参数，支持的查询返回 0。 */
 int __wrap_ioctl(int fd, unsigned long request, ...)
 {
     va_list args; /* 读取正式代码传给模拟驱动的指针。 */
@@ -25,6 +28,9 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
     return 0; /* 模拟正常读取屏幕参数。 */
 }
 
+/* 作用  验证指定像素格式的测试图和显存边界。
+ * 输入  测试设备路径、文件描述符和每像素字节数。
+ * 输出  通过断言检查模拟显存，无返回值。 */
 static void check_pattern(const char *path, int fd, unsigned int bytes)
 {
     static const unsigned char red[3][4] = {{0, 248}, {0, 0, 255}, {0, 0, 255, 255}}; /* RGB565、BGR888 和 BGRA8888 的红色字节。 */
@@ -65,6 +71,9 @@ static void check_pattern(const char *path, int fd, unsigned int bytes)
     assert(0 > screen_fb_open(&screen, path, 1) && -1 == screen.fd); /* 拒绝无效位域。 */
 }
 
+/* 作用  在临时设备文件上运行帧缓冲回归。
+ * 输入  无。
+ * 输出  通过返回 0，断言失败终止。 */
 int main(void)
 {
     char path[] = "/tmp/smartglass-screen-XXXXXX"; /* 用唯一文件模拟 FrameBuffer 显存。 */

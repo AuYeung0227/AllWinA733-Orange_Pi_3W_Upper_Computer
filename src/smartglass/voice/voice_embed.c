@@ -15,6 +15,9 @@ struct voice_embed {
     OrtMemoryInfo *memory; /* 说明张量位于板上 CPU 内存。 */
     float window[VOICE_WINDOW]; /* 短窗零填充，避免读取边界外的 PCM。 */
 };
+/* 作用  统一处理 ONNX Runtime 的状态对象。
+ * 输入  API 表及一次调用返回的状态指针。
+ * 输出  成功返回 0，出错时报告并释放状态对象后返回 -1。 */
 static int check(const OrtApi *api,OrtStatus *error)
 {
     if (!error) return 0; /* ORT 以空指针表示成功。 */
@@ -22,6 +25,9 @@ static int check(const OrtApi *api,OrtStatus *error)
     api->ReleaseStatus(error); /* 每个错误对象只释放一次。 */
     return -1; /* 转换为应用返回码。 */
 }
+/* 作用  释放声纹推理会话及运行库资源。
+ * 输入  声纹编码器指针，可为空。
+ * 输出  释放编码器，无返回值。 */
 void voice_embed_close(struct voice_embed *e)
 {
     if (!e) return; /* 支持初始化中途失败。 */
@@ -31,6 +37,9 @@ void voice_embed_close(struct voice_embed *e)
     if (e->env) e->api->ReleaseEnv(e->env); /* 最后释放运行环境。 */
     free(e); /* 回收固定的音频窗。 */
 }
+/* 作用  准备声纹编码器及配置的推理后端。
+ * 输入  声纹模型路径。
+ * 输出  成功返回编码器，由调用者关闭，失败返回 NULL。 */
 struct voice_embed *voice_embed_open(const char *path)
 {
     struct voice_embed *e=calloc(1,sizeof(*e)); /* 使各个释放分支均有明确状态。 */
@@ -60,6 +69,9 @@ fail:
     voice_embed_close(e); /* 释放实际取得的对象。 */
     return NULL; /* 不输出未初始化的向量。 */
 }
+/* 作用  从一段音频提取声纹向量。
+ * 输入  编码器、浮点采样、样本数及向量输出缓冲。
+ * 输出  成功写入向量返回 0，推理或输入错误返回 -1。 */
 int voice_embed_run(struct voice_embed *e,const float *audio,size_t n,float *out)
 {
     const int64_t shape[]={1,VOICE_WINDOW}; /* 导出的输入有批次和时间两维。 */

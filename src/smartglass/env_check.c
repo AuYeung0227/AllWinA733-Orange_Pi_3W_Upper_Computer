@@ -21,6 +21,9 @@
 #define SYSTEM_BUS_PATH "/run/dbus/system_bus_socket"
 #define MIB_BYTES (1024ULL * 1024ULL)
 
+/* 作用  从设备树读取并显示当前开发板型号。
+ * 输入  无参数，读取系统提供的型号文件。
+ * 输出  将型号或读取情况输出到终端，无返回值。 */
 static void show_board_model(void)
 {
     char buf[256] = {0};
@@ -63,6 +66,9 @@ out:
         perror("close board model error");
 }
 
+/* 作用  识别形如 hci0 的蓝牙控制器条目名。
+ * 输入  待检查的目录项名称 name。
+ * 输出  符合命名规则返回 1，否则返回 0。 */
 static int is_hci_name(const char *name)
 {
     size_t i;
@@ -77,6 +83,9 @@ static int is_hci_name(const char *name)
     return 1;
 }
 
+/* 作用  枚举系统暴露的蓝牙 HCI 条目。
+ * 输入  无参数，查看系统蓝牙设备目录。
+ * 输出  打印设备条目和可见情况，无返回值。 */
 static void show_bluetooth_entries(void)
 {
     struct dirent *entry = NULL;
@@ -116,6 +125,9 @@ static void show_bluetooth_entries(void)
     }
 }
 
+/* 作用  查询录音目标所在文件系统的容量和写入条件。
+ * 输入  要检查的目录路径 path。
+ * 输出  打印空间和预检查信息，可完成检查返回 0，错误返回 -1。 */
 static int show_storage(const char *path)
 {
     struct stat file_stat = {0};
@@ -159,6 +171,9 @@ static int show_storage(const char *path)
     return ret;
 }
 
+/* 作用  执行接收端的只读环境检查。
+ * 输入  用于空间检查的存储路径 storage_path。
+ * 输出  显示板型、系统、存储及蓝牙信息，正常返回 0，错误返回 -1。 */
 int env_check(const char *storage_path)
 {
     struct utsname system_info = {0};

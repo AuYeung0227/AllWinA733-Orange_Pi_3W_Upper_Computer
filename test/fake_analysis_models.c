@@ -5,11 +5,17 @@
 #include <string.h> /* 匹配明确的测试模式。 */
 #include <time.h> /* 模拟可取消的耗时任务。 */
 
+/* 作用  为分析命令测试提供可识别的运行库版本。
+ * 输入  无。
+ * 输出  返回指向测试版本标记的静态字符串。 */
 const char *analysis_runtime_version(void)
 {
     return "synthetic-test-only"; /* 防止测试 JSON 被误认成真实转写。 */
 }
 
+/* 作用  在命令行回归中代替真实模型生成句段。
+ * 输入  结果流、合成音频、样本数、分析选项和中断标志。
+ * 输出  按场景写入模拟结果，成功返回 0，失败返回 -1。 */
 int analysis_write_segments(FILE *out, const float *audio, int32_t samples,
                             const struct analysis_options *options,
                             const volatile sig_atomic_t *interrupted)

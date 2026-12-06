@@ -6,6 +6,9 @@
 #include <sys/stat.h> /* 创建私有目录并核验目录属性。 */
 #include <unistd.h> /* 在登记尚未开始时移除空目录。 */
 
+/* 作用  执行建表、事务等固定 SQL。
+ * 输入  SQLite 连接及 SQL 文本。
+ * 输出  执行成功返回 0，失败返回 -1。 */
 int voice_sql(sqlite3 *db, const char *sql)
 {
     if (SQLITE_OK == sqlite3_exec(db, sql, NULL, NULL, NULL)) /* 固定语句执行成功。 */
@@ -14,6 +17,9 @@ int voice_sql(sqlite3 *db, const char *sql)
     return -1; /* 调用者负责回滚已开启的事务。 */
 }
 
+/* 作用  编译带参数的 SQLite 语句。
+ * 输入  数据库连接、语句输出地址及 SQL 文本。
+ * 输出  成功交付待绑定的语句并返回 0，失败返回 -1。 */
 int voice_prepare(sqlite3 *db, sqlite3_stmt **stmt, const char *sql)
 {
     if (SQLITE_OK == sqlite3_prepare_v2(db, sql, -1, stmt, NULL)) /* 输入值由调用者逐个绑定。 */
@@ -22,6 +28,9 @@ int voice_prepare(sqlite3 *db, sqlite3_stmt **stmt, const char *sql)
     return -1; /* 没有可用语句。 */
 }
 
+/* 作用  执行一次写语句并归还语句对象。
+ * 输入  已绑定参数的 SQLite 语句。
+ * 输出  执行到 SQLITE_DONE 返回 0，否则返回 -1，语句在本函数释放。 */
 int voice_done(sqlite3_stmt *stmt)
 {
     int rc = sqlite3_step(stmt); /* 执行参数已经绑定的写入。 */
@@ -31,6 +40,9 @@ int voice_done(sqlite3_stmt *stmt)
     return SQLITE_DONE == rc ? 0 : -1; /* 区分完成与写入失败。 */
 }
 
+/* 作用  打开或初始化本机录音根中的声纹数据库。
+ * 输入  待填充的库结构和录音根路径。
+ * 输出  成功返回 0 并填入连接与目录，失败返回 -1。 */
 int voice_store_open(struct voice_store *s, const char *root)
 {
     char path[PATH_MAX]; /* SQLite 主文件全路径。 */
@@ -72,6 +84,9 @@ fail:
     return -1; /* 不返回部分可用的库。 */
 }
 
+/* 作用  结束人物库连接。
+ * 输入  库结构。
+ * 输出  关闭连接并清理状态，无返回值。 */
 void voice_store_close(struct voice_store *s)
 {
     if (s->db) /* 打开失败时也可能持有连接。 */
@@ -79,6 +94,9 @@ void voice_store_close(struct voice_store *s)
     s->db = NULL; /* 防止重复关闭。 */
 }
 
+/* 作用  为一次声纹登记创建目录并写入请求。
+ * 输入  声纹库、眼镜标识、槽位、人物编号、目录缓冲及容量、请求号输出地址。
+ * 输出  成功写回新目录和请求号并返回 0，失败返回 -1。 */
 int voice_enroll_begin(struct voice_store *s, const char *device, int slot, int person,
                        char *dir, size_t size, sqlite3_int64 *key)
 {
@@ -113,6 +131,9 @@ empty:
     return -1; /* 上层报告尚未开始登记。 */
 }
 
+/* 作用  将眼镜登记结果与本机接收完整性关联。
+ * 输入  库、请求号、启动号、会话号、设备结果、已保存和本地完整标志。
+ * 输出  成功记录本次登记结果返回 0，写库失败返回 -1。 */
 int voice_enroll_receipt(struct voice_store *s, sqlite3_int64 key, uint32_t boot,
                          uint32_t session, int result, int saved, int complete)
 {
@@ -144,6 +165,9 @@ rollback:
     return -1; /* 保留可恢复状态。 */
 }
 
+/* 作用  更新人物编号对应的显示名。
+ * 输入  声纹库、人物编号及新名称。
+ * 输出  恰好更新一项返回 0，编号或写入无效返回 -1。 */
 int voice_set_name(struct voice_store *s, int id, const char *name)
 {
     sqlite3_stmt *q = NULL; /* 用户输入始终作为绑定值。 */

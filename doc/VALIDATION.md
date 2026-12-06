@@ -1,5 +1,20 @@
 # 验证记录
 
+## M8 源码分层回归（2026-12-06）
+
+在同一台 Orange Pi Zero 3W、同一套 GCC 和运行库上分别解包基准 `86046db` 与分层版本。两个工作目录各自全量构建。测试保留了正式录音、声纹数据库和正在运行的面板。
+
+| 检查 | 板上结果 |
+| --- | --- |
+| 源码与接口 | 对基准的 274 个 C 函数定义、104 处声明补充说明。去掉新增说明后逐文件还原原有 C 源码和头文件。11 个 Python 函数和 8 个 Shell 函数也已补注，脚本逻辑逐文件核对。另有 1 个新的只读 WAV 示例入口。 |
+| 既有 Make 工作流 | 两版均以 `-O2 -Werror` 编译，通过 `make check check-screen check-analysis`，每版各输出 14 条 PASS 记录，覆盖 37 个 CLI 用例、隔离 BlueZ、Opus/WAV、登记、断写恢复、低空间、伪终端、触摸、静音回听和分析命令。 |
+| 二进制对照 | 接收、登记、屏幕、分析、人物库、后台队列 6 个可执行程序及 `libsmartglass_vip.so` 的 ELF `.text` 段逐字节相同，对外定义的符号名称及类型逐项相同。 |
+| 屏幕 | 新版只读查询确认板上 `HDMI-A-1` 已连接，首选模式为 1024×600、60 Hz。两版空列表的 PPM 逐字节相同，SHA-256 均为 `41f308c6999bad3bad1c6d463dfea3163459311fd8fedd3ac85e58a4504feda7`。回放使用 ALSA `null`，触摸使用合成事件。 |
+| Meson 与示例 | 使用板端已有的模型与 VIPLite SDK 构建全部 6 个入口及共享库，14/14 项 Meson 回归通过。另行编译仅接收和登记的配置。Make 和 Meson 均验证 WAV 示例对一秒有效文件、损坏文件及缺少参数的处理。 |
+
+本轮复用了隔离的 BlueZ 和模型测试替身。真眼镜采集、屏幕扬声器试听及模型准确率实测见下面的既有记录。本次没有重新采集人员语音，也没有运行一轮新的模型测速。
+
+
 ## Orange Pi Zero 3W 接眼镜与触摸屏（2026-12-05）
 
 - 更换射频天线后，本轮扫描收到约 −74 至 −73 dBm 的眼镜广播。首次配对调用超时，先连接后读到 BlueZ 的 Paired、Bonded 和 ServicesResolved 均为 yes。安全控制写入及状态回读成功。正式接收程序订阅音频后报告实际 ATT MTU 517。
@@ -105,7 +120,7 @@ CI 使用 Ubuntu 24.04 x64 和 ARM64 原生 runner，不是 Orange Pi 硬件。�
 
 - 使用官方发布并验证 SHA-256 的 Zig 0.17.1 C 工具链，交叉编译 Linux aarch64。
 - 编译参数包含 C11、-O2、-Wall、-Wextra、-Wpedantic、-Werror、-Wformat=2 和 -Wshadow。
-- src/main.c 与 src/env_check.c 编译并链接成功，未出现编译警告。
+- src/tools/main.c 与 src/smartglass/env_check.c 编译并链接成功，未出现编译警告。
 - 交叉编译不等于已在目标板运行。
 
 ### 自动化验证

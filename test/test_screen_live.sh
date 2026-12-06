@@ -3,6 +3,9 @@
 set -eu
 work=$(mktemp -d)
 server_pid=
+# 作用  结束面板联测启动的服务并清理临时数据。
+# 输入  当前测试进程变量和临时目录。
+# 输出  回收本次联测资源。
 cleanup()
 {
     if [ -n "$server_pid" ]; then

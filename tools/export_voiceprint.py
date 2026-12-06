@@ -9,6 +9,9 @@ import onnxruntime as ort
 import torch
 
 
+# 作用  从官方声纹网络和权重导出 ONNX。
+# 输入  命令行提供的源码、权重、输出路径及算子集版本。
+# 输出  写出导出的声纹模型，输入或导出错误会终止命令。
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("source", type=Path, help="PalabraAI/redimnet2 源码目录")

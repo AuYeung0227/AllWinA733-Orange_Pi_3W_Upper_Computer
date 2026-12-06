@@ -5,11 +5,17 @@
 #include <unistd.h> /* 读取结构体事件并关闭设备。 */
 #include "screen_touch.h" /* 声明触摸读取接口。 */
 
+/* 作用  读取输入轴可用的原始坐标范围。
+ * 输入  evdev 描述符、轴编号及轴信息输出地址。
+ * 输出  成功获得非空范围返回 1，否则返回 0。 */
 static int touch_range(int fd, unsigned int code, struct input_absinfo *axis)
 {
     return 0 == ioctl(fd, EVIOCGABS(code), axis) && axis->maximum > axis->minimum; /* 只有真实坐标轴且范围非零才可映射。 */
 }
 
+/* 作用  打开触摸设备并确定适用的坐标轴。
+ * 输入  待初始化的触摸结构及设备路径。
+ * 输出  成功保存设备和校准范围返回 0，失败返回 -1。 */
 int screen_touch_open(struct screen_touch *touch, const char *path)
 {
     struct input_absinfo slot = {0}; /* 多点协议使用槽号区分手指。 */
@@ -31,6 +37,9 @@ int screen_touch_open(struct screen_touch *touch, const char *path)
     return 0; /* 触摸设备已经准备好。 */
 }
 
+/* 作用  将原始触摸坐标映射为显示像素。
+ * 输入  轴值、轴范围及目标边长。
+ * 输出  返回映射后的像素坐标。 */
 static int touch_scale(int value, const struct input_absinfo *axis, unsigned int size)
 {
     if (value < axis->minimum) /* 超出设备报告的范围时约束到左边或上边。 */
@@ -40,6 +49,9 @@ static int touch_scale(int value, const struct input_absinfo *axis, unsigned int
     return (int)(((int64_t)value - axis->minimum) * (size - 1) / ((int64_t)axis->maximum - axis->minimum)); /* 将设备绝对坐标线性映射到界面像素。 */
 }
 
+/* 作用  把一组 evdev 事件转换为一次触摸点击。
+ * 输入  触摸状态、目标宽高及横纵坐标输出地址。
+ * 输出  得到点击返回 1 并填写坐标，尚无点击返回 0，读取失败返回 -1。 */
 int screen_touch_read(struct screen_touch *touch, unsigned int width, unsigned int height, int *x, int *y)
 {
     struct input_event event; /* 每次读取一个完整的 Linux 输入事件。 */
@@ -99,6 +111,9 @@ int screen_touch_read(struct screen_touch *touch, unsigned int width, unsigned i
     return 0; /* 达到本轮读取上限，主循环还可以处理终端和退出。 */
 }
 
+/* 作用  释放面板持有的触摸输入设备。
+ * 输入  触摸状态。
+ * 输出  关闭相应描述符，无返回值。 */
 void screen_touch_close(struct screen_touch *touch)
 {
     if (0 <= touch->fd) /* 未成功打开时没有资源需要处理。 */

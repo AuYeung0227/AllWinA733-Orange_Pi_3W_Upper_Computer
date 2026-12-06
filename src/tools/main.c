@@ -15,12 +15,18 @@
 
 static volatile sig_atomic_t stop_requested; /* 仅在信号处理函数和主线程之间传递退出事件。 */
 
+/* 作用  通知接收主循环开始退出。
+ * 输入  收到的信号编号。
+ * 输出  设置停止标志，无返回值。 */
 static void stop_handler(int signal_number)
 {
     (void)signal_number; /* 此处理函数不区分退出信号来源。 */
     stop_requested = 1; /* 只执行异步信号安全的标志赋值。 */
 }
 
+/* 作用  显示 smartglass_upper 的命令和选项。
+ * 输入  可执行程序的显示名称 program。
+ * 输出  打印用法，无返回值。 */
 static void print_usage(const char *program)
 {
     printf("用法：%s --help | --version | --check | --scan | --connect=地址 | --recover\n", program); /* 每次只选择一个操作。 */
@@ -40,6 +46,9 @@ static void print_usage(const char *program)
     printf("M1 软件尚需真实眼镜验证 MTU、持续录音与无线稳定性。\n"); /* 自动化测试不能代替无线验收。 */
 }
 
+/* 作用  校验并解析限时选项的秒数。
+ * 输入  文本 text 和接收秒数的地址。
+ * 输出  有效返回 0 并填写 seconds，无效返回 -1。 */
 static int parse_seconds(const char *text, unsigned int *seconds)
 {
     char *end = NULL; /* 指向解析后尚未消耗的字符。 */
@@ -55,6 +64,9 @@ static int parse_seconds(const char *text, unsigned int *seconds)
     return 0; /* 数值可以作为时间配置。 */
 }
 
+/* 作用  校验并解析录音空间下限。
+ * 输入  文本 text 和接收 MiB 数值的地址。
+ * 输出  有效返回 0 并填写 mib，无效返回 -1。 */
 static int parse_min_free_mib(const char *text, uint32_t *mib)
 {
     char *end = NULL; /* 用于确认数字后没有多余字符。 */
@@ -70,12 +82,18 @@ static int parse_min_free_mib(const char *text, uint32_t *mib)
     return 0; /* 该阈值可用于本次接收或恢复。 */
 }
 
+/* 作用  输出供面板读取的控制应答事件。
+ * 输入  控制字节 value 及应答是否成功 ok。
+ * 输出  写出对应事件，无返回值。 */
 static void print_control_event(uint8_t value, int ok)
 {
     printf("@SG RESULT %02x %s\n", (unsigned int)value, ok ? "OK" : "ERROR"); /* 让界面将应答与对应命令关联。 */
     fflush(stdout); /* 界面用管道读取时也立即收到状态。 */
 }
 
+/* 作用  轮询蓝牙通知、录音队列和手动控制输入。
+ * 输入  BLE 会话、录音器、最长秒数、手动控制及事件输出开关。
+ * 输出  持续送包并处理应答，正常结束返回 0，接收或归档出错返回 -1。 */
 static int receive_loop(struct ble_link *link, struct recording *recording, unsigned int seconds, int manual, int events)
 {
     struct pollfd fds[2] = {{0}}; /* 分别等待通知和可选的交互终端。 */
@@ -211,6 +229,9 @@ out:
     return failed ? -1 : 0; /* 仅表示本机接收过程是否遇到异常。 */
 }
 
+/* 作用  选择环境检查、扫描、恢复或实时接收操作。
+ * 输入  命令行参数 argc、argv。
+ * 输出  返回进程退出码，0 成功，1 运行失败，2 参数错误。 */
 int main(int argc, char **argv)
 {
     const char *storage = ".", *root = "Recordings", *adapter = "hci0", *address = NULL; /* 用户可覆盖的路径与控制器。 */

@@ -4,6 +4,9 @@
 #include <time.h> /* 有界等待异步子进程写入应答。 */
 #include "screen_receiver.h" /* 与正式屏幕使用相同的状态实现。 */
 
+/* 作用  模拟面板启动的接收进程并处理文本控制命令。
+ * 输入  伪终端命令行参数。
+ * 输出  向面板发送接收事件，正常结束返回 0。 */
 static int fake_receiver(int argc, char **argv)
 {
     char input[32]; /* 假后台只接收屏幕发出的固定短命令。 */
@@ -32,6 +35,9 @@ static int fake_receiver(int argc, char **argv)
     return 0; /* 私有输入终端关闭时退出。 */
 }
 
+/* 作用  在测试时等待面板显示指定连接状态。
+ * 输入  接收控制结构及预期连接状态。
+ * 输出  通过断言核对状态，无返回值。 */
 static void wait_link(struct screen_receiver *receiver, enum screen_link_state state)
 {
     struct timespec delay = {.tv_sec = 0, .tv_nsec = 10000000}; /* 每次短睡避免 CPU 空转。 */
@@ -44,6 +50,9 @@ static void wait_link(struct screen_receiver *receiver, enum screen_link_state s
     assert(state == receiver->state); /* 未看到期望状态意味着适配失败。 */
 }
 
+/* 作用  等待测试接收进程确认录音控制状态。
+ * 输入  接收控制结构及预期控制状态。
+ * 输出  通过断言核对命令回执，无返回值。 */
 static void wait_control(struct screen_receiver *receiver, enum screen_control_state state)
 {
     struct timespec delay = {.tv_sec = 0, .tv_nsec = 10000000}; /* 为测试后台留短暂的响应时间。 */
@@ -56,6 +65,9 @@ static void wait_control(struct screen_receiver *receiver, enum screen_control_s
     assert(state == receiver->control); /* 要求真正的机器应答改变界面状态。 */
 }
 
+/* 作用  通过隔离 BlueZ 驱动真实接收程序。
+ * 输入  接收程序路径和临时录音根。
+ * 输出  核验伪终端及控制事件，通过返回 0。 */
 static int test_live_receiver(const char *program, const char *root)
 {
     struct screen_receiver receiver = {.fd = -1}; /* 为真实接收二进制创建私有终端。 */
@@ -73,6 +85,9 @@ static int test_live_receiver(const char *program, const char *root)
     return 0; /* 外层测试继续检查实际保存的 WAV。 */
 }
 
+/* 作用  选择单元测试、模拟子进程或隔离总线联测。
+ * 输入  命令行参数个数和参数数组。
+ * 输出  返回所选回归入口的退出码。 */
 int main(int argc, char **argv)
 {
     struct screen_receiver receiver = {.fd = -1}; /* 假接收端使用本测试程序本身。 */

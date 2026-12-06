@@ -6,6 +6,9 @@ import onnx
 from onnx import helper, numpy_helper, TensorProto
 
 
+# 作用  取出转写编码器指定的前馈网络供工具链转换。
+# 输入  命令行给定的原始 ONNX 和输出路径。
+# 输出  写出抽取的编码器子图。
 def main():
     options = argparse.ArgumentParser()
     options.add_argument("model")

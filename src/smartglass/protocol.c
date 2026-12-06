@@ -3,6 +3,9 @@
 #include <opus/opus.h> /* Opus 公共接口校验声道和包时长。 */
 #include "protocol.h" /* 本模块的协议常量与声明。 */
 
+/* 作用  检查蓝牙地址文本能否作为 CLI 输入。
+ * 输入  待校验的地址字符串。
+ * 输出  格式符合要求返回 1，否则返回 0。 */
 int protocol_address_valid(const char *address)
 {
     size_t i; /* 当前检查的地址字符下标。 */
@@ -20,6 +23,9 @@ int protocol_address_valid(const char *address)
     return 1; /* 所有位置均通过检查。 */
 }
 
+/* 作用  把手动控制指令转换为协议字节。
+ * 输入  命令文本 text 及接收字节的地址。
+ * 输出  成功填入 command 并返回 0，未知指令返回 -1。 */
 int protocol_control(const char *text, uint8_t *command)
 {
     if (!strcmp(text, "start")) /* start 对应固件手动录音请求。 */
@@ -35,6 +41,9 @@ int protocol_control(const char *text, uint8_t *command)
     return 0; /* 命令名已经成功映射。 */
 }
 
+/* 作用  校验音频通知头并读取包序号。
+ * 输入  通知字节、总长度以及序号接收地址。
+ * 输出  成功返回 0 并填写 sequence，长度或分片头无效返回 -1。 */
 int protocol_audio(const uint8_t *data, size_t size, uint16_t *sequence)
 {
     int samples; /* Opus 包在 16kHz 下的样本数。 */
@@ -50,6 +59,9 @@ int protocol_audio(const uint8_t *data, size_t size, uint16_t *sequence)
     return 0; /* 结构检查成功，深层解码仍可能发现损坏。 */
 }
 
+/* 作用  在 16 位序号回绕时区分顺序、缺包、重复和旧包。
+ * 输入  上一包和当前包序号，以及缺包数地址。
+ * 输出  返回 sequence_result 分类并填写 missing。 */
 enum sequence_result protocol_sequence(uint16_t previous, uint16_t current, unsigned int *missing)
 {
     uint16_t delta = (uint16_t)(current - previous); /* 无符号差值自然处理包号回绕。 */

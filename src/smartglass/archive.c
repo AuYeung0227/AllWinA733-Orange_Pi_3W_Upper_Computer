@@ -14,6 +14,9 @@
 #define CHECKPOINT_TEMP "audio.checkpoint.tmp" /* 本片段的检查点暂存文件。 */
 #define RECOVERED_NAME "audio.recovered.wav" /* 单独标识恢复结果，避免与正常录音混淆。 */
 
+/* 作用  为录音或恢复取得目录锁。
+ * 输入  根目录描述符 root_fd 和是否独占的标志。
+ * 输出  返回锁描述符，关闭后释放锁，失败返回 -1。 */
 int archive_lock(int root_fd, int exclusive)
 {
     struct stat st; /* 锁文件应为普通文件。 */
@@ -38,6 +41,9 @@ fail:
     return -1; /* 本次没有取得所需锁。 */
 }
 
+/* 作用  确认本次归档写入后仍保留要求的空间。
+ * 输入  目标文件描述符、最低剩余 MiB、预计追加的字节数。
+ * 输出  空间足够返回 0，空间不足或查询失败返回 -1。 */
 int archive_check_space(int fd, uint32_t min_free_mib, uint64_t extra_bytes)
 {
     struct statvfs st; /* 通过实际写入目录确定文件系统。 */
@@ -64,6 +70,9 @@ int archive_check_space(int fd, uint32_t min_free_mib, uint64_t extra_bytes)
     return 0; /* 预检查通过，后续仍须处理实际写入错误。 */
 }
 
+/* 作用  处理短写和中断，完整写出一段数据。
+ * 输入  目标 fd、缓冲 data 及字节数 size。
+ * 输出  全部写完返回 0，写入失败返回 -1。 */
 int archive_write_all(int fd, const void *data, size_t size)
 {
     const uint8_t *bytes = data; /* 从尚未写出的第一个字节继续。 */
@@ -84,6 +93,9 @@ int archive_write_all(int fd, const void *data, size_t size)
     return 0; /* 本次请求的全部字节均已写出。 */
 }
 
+/* 作用  从文件完整读取固定长度的数据。
+ * 输入  源 fd、接收缓冲 data 和所需字节数 size。
+ * 输出  填满缓冲返回 0，提前结束或读取失败返回 -1。 */
 static int read_all(int fd, void *data, size_t size)
 {
     uint8_t *bytes = data; /* 文件中已验证的连续字节从此处填入。 */
@@ -104,6 +116,9 @@ static int read_all(int fd, void *data, size_t size)
     return 0; /* 正好读取要求的字节数。 */
 }
 
+/* 作用  把整数编码成检查点或 WAV 使用的小端字段。
+ * 输入  可写的四字节位置 bytes 及整数 value。
+ * 输出  就地写入四个字节，无返回值。 */
 static void put_u32(uint8_t *bytes, uint32_t value)
 {
     unsigned int i; /* 四个小端字节的下标。 */
@@ -112,12 +127,18 @@ static void put_u32(uint8_t *bytes, uint32_t value)
         bytes[i] = (uint8_t)(value >> (8 * i)); /* 逐字节写入。 */
 }
 
+/* 作用  解析归档中的四字节小端字段。
+ * 输入  字段起始位置 bytes。
+ * 输出  返回解码后的 32 位无符号数。 */
 static uint32_t get_u32(const uint8_t *bytes)
 {
     return (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
            ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24); /* 从四个小端字节恢复整数。 */
 }
 
+/* 作用  生成与当前解码帧数相符的 PCM WAV 头。
+ * 输入  44 字节输出缓冲 header，以及 20 毫秒音频帧数 frames。
+ * 输出  就地写入文件头，无返回值。 */
 void archive_wav_header(uint8_t *header, uint32_t frames)
 {
     uint32_t bytes = frames * ARCHIVE_PCM_FRAME_BYTES; /* 已验证的 PCM 字节数。 */
@@ -137,6 +158,9 @@ void archive_wav_header(uint8_t *header, uint32_t frames)
     put_u32(header + 40, bytes); /* 播放器据此读取有效长度。 */
 }
 
+/* 作用  增量计算已提交 PCM 数据的 CRC32。
+ * 输入  上一次的累计值 crc、新数据 data 及字节数 size。
+ * 输出  返回可用于下一次更新的累计校验值。 */
 uint32_t archive_crc32(uint32_t crc, const void *data, size_t size)
 {
     const uint8_t *bytes = data; /* 校验对象为实际写入 WAV 的小端字节。 */
@@ -151,6 +175,9 @@ uint32_t archive_crc32(uint32_t crc, const void *data, size_t size)
     return crc; /* 保留未取反形式，供下一批字节继续计算。 */
 }
 
+/* 作用  持久化可恢复的 PCM 帧数及校验值。
+ * 输入  片段目录描述符、已提交的帧数和累计 CRC。
+ * 输出  成功提交检查点返回 0，写入或同步失败返回 -1。 */
 int archive_checkpoint(int clip_fd, uint32_t frames, uint32_t crc)
 {
     uint8_t entry[12] = {'S', 'G', 'C', '1'}; /* 固定版本、帧数和对应 PCM CRC32。 */
@@ -181,6 +208,9 @@ int archive_checkpoint(int clip_fd, uint32_t frames, uint32_t crc)
     return fsync(clip_fd); /* 同步当前片段目录中的文件名变更。 */
 }
 
+/* 作用  安全打开片段目录中的普通文件。
+ * 输入  目录描述符 clip_fd、相对文件名、属性缓冲 st。
+ * 输出  成功填入 st 并返回描述符，调用者负责关闭，失败返回 -1。 */
 static int open_regular(int clip_fd, const char *name, struct stat *st)
 {
     int fd, error; /* 记录打开的文件与失败原因。 */
@@ -200,6 +230,9 @@ static int open_regular(int clip_fd, const char *name, struct stat *st)
     return -1; /* 没有可供恢复的普通文件。 */
 }
 
+/* 作用  读取并校验已提交的恢复记录。
+ * 输入  片段目录描述符及接收帧数、CRC 的地址。
+ * 输出  读到有效记录返回 1，不存在返回 0，损坏或读取失败返回 -1。 */
 static int read_checkpoint(int clip_fd, uint32_t *frames, uint32_t *crc)
 {
     struct stat st; /* 检查点必须匹配当前版本的固定长度。 */
@@ -228,6 +261,9 @@ static int read_checkpoint(int clip_fd, uint32_t *frames, uint32_t *crc)
     return 1; /* 可以按该检查点读取 PCM。 */
 }
 
+/* 作用  判断片段是否已经存在可用的 WAV 输出。
+ * 输入  片段目录描述符 clip_fd。
+ * 输出  存在返回 1，不存在返回 0，检查失败返回 -1。 */
 static int has_wav(int clip_fd)
 {
     struct stat st; /* 只检查名字，即便已有对象不是普通文件也不覆盖。 */
@@ -241,6 +277,9 @@ static int has_wav(int clip_fd)
     return ENOENT == errno ? 0 : -1; /* 两个目标都不存在时才允许恢复。 */
 }
 
+/* 作用  用通过检查点校验的 PCM 前缀发布恢复副本。
+ * 输入  片段目录、已定位的源 fd、帧数、预期 CRC 和空间下限。
+ * 输出  成功生成恢复 WAV 返回 0，校验或 I/O 失败返回 -1。 */
 static int recover_pcm(int clip_fd, int src, uint32_t frames, uint32_t expected_crc, uint32_t min_free_mib)
 {
     uint8_t bytes[8192], header[ARCHIVE_WAV_HEADER_SIZE]; /* 使用固定缓冲分批复制，内存与录音长短无关。 */
@@ -303,6 +342,9 @@ out:
     return ret; /* 只将完整的恢复文件当成成功结果。 */
 }
 
+/* 作用  判断并恢复单个中断录音片段。
+ * 输入  片段目录、接收帧数的地址及空间下限。
+ * 输出  新恢复返回 1，跳过返回 0，失败返回 -1。 */
 static int recover_clip(int clip_fd, uint32_t *frames, uint32_t min_free_mib)
 {
     struct stat st; /* 实际文件长度与类型用于校验边界。 */
@@ -339,6 +381,9 @@ static int recover_clip(int clip_fd, uint32_t *frames, uint32_t min_free_mib)
     return 0 == ret ? 1 : -1; /* 区分恢复成功与跳过片段。 */
 }
 
+/* 作用  核对日期或片段名是否符合数字模板。
+ * 输入  候选名 name 和以 # 表示数字的 pattern。
+ * 输出  匹配返回 1，否则返回 0。 */
 static int name_matches(const char *name, const char *pattern)
 {
     size_t i; /* 按工程自己的日期和片段命名规则扫描。 */
@@ -354,6 +399,9 @@ static int name_matches(const char *name, const char *pattern)
     return '\0' == pattern[i] && '\0' == name[i]; /* 整个名称都要匹配。 */
 }
 
+/* 作用  遍历一天内的片段并累计恢复数量。
+ * 输入  根目录描述符、日期名、累计数地址以及空间下限。
+ * 输出  更新 recovered，完成或跳过返回 0，出错返回 -1。 */
 static int recover_day(int root_fd, const char *day, unsigned int *recovered, uint32_t min_free_mib)
 {
     DIR *dir; /* 仅枚举该日期下的片段。 */
@@ -406,6 +454,9 @@ static int recover_day(int root_fd, const char *day, unsigned int *recovered, ui
     return ret; /* 该日期内可能恢复了部分录音。 */
 }
 
+/* 作用  持独占锁扫描录音根并恢复中断片段。
+ * 输入  录音根路径 root 和最低剩余空间 MiB。
+ * 输出  正常结束返回 0，恢复或目录访问失败返回 -1。 */
 int archive_recover(const char *root, uint32_t min_free_mib)
 {
     DIR *dir; /* 枚举录音根目录。 */

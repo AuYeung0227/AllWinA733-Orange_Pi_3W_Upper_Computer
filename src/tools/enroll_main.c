@@ -15,12 +15,18 @@
 #include <unistd.h> /* 关闭目录和会话锁。 */
 
 static volatile sig_atomic_t stopped; /* 信号处理只更新一个标志。 */
+/* 作用  通知登记流程准备取消或收尾。
+ * 输入  收到的信号编号 sig。
+ * 输出  设置停止标志，无返回值。 */
 static void on_stop(int sig)
 {
     (void)sig; /* 任一退出信号都采用同样的收尾方式。 */
     stopped=1; /* 让正常控制流按会话取消。 */
 }
 
+/* 作用  给一次登记管理请求编号并核对回复长度。
+ * 输入  连接、递增序号、可写请求及长度、应答缓冲和期望长度。
+ * 输出  更新请求号并填入回复，成功返回 0，失败返回 -1。 */
 static int exchange(struct ble_link *b,uint16_t *seq,uint8_t *q,int n,uint8_t *out,int want)
 {
     int count=0; /* 用实际回包长度排除不兼容固件。 */
@@ -35,11 +41,17 @@ static int exchange(struct ble_link *b,uint16_t *seq,uint8_t *q,int n,uint8_t *o
     }
     return 0; /* 负载可按当前协议版本解释。 */
 }
+/* 作用  核对设备快照是否属于当前登记会话。
+ * 输入  快照、启动号、会话号、主机请求号和槽号。
+ * 输出  归属和状态都有效返回 1，否则返回 0。 */
 static int snapshot_ok(const uint8_t *s,uint32_t boot,uint32_t session,uint32_t host,int slot)
 {
     return s[0]==1 && s[2]==slot && enroll_word(s+4)==boot && enroll_word(s+8)==session &&
            enroll_word(s+12)==host && s[1]>=1 && s[1]<=4; /* 核验设备、主机请求和槽位的归属。 */
 }
+/* 作用  保存断线后找回登记会话所需的标识。
+ * 输入  人物库、登记记录键及启动号、会话号、主机请求号。
+ * 输出  提交到数据库返回 0，失败返回 -1。 */
 static int remember(struct voice_store *s,sqlite3_int64 key,uint32_t boot,uint32_t session,uint32_t host)
 {
     sqlite3_stmt *q=NULL; /* 将恢复所需信息与请求一起存放。 */
@@ -51,6 +63,9 @@ static int remember(struct voice_store *s,sqlite3_int64 key,uint32_t boot,uint32
     sqlite3_bind_int64(q,4,key); /* 只关联本次请求。 */
     return voice_done(q); /* 写入结果必须确认。 */
 }
+/* 作用  处理眼镜登记终态并核验本地样本。
+ * 输入  人物库、登记键、会话目录描述符及终态快照。
+ * 输出  更新回执与样本状态，取得完整有效样本返回 0，否则返回 -1。 */
 static int finish(struct voice_store *s,sqlite3_int64 key,int dir,const uint8_t *snap)
 {
     int result=(int16_t)((uint16_t)snap[20]|(uint16_t)snap[21]<<8); /* 固件业务码有符号。 */
@@ -65,6 +80,9 @@ static int finish(struct voice_store *s,sqlite3_int64 key,int dir,const uint8_t 
            enroll_word(snap+30),good?"完整，等待提取":"未启用"); /* 采集完成不能代替声纹提取成功。 */
     return good ? 0 : -1; /* 供面板区分完整样本和重录。 */
 }
+/* 作用  重新查询设备终态以补全中断的登记。
+ * 输入  人物库、BLE 会话、设备标识和管理序号地址。
+ * 输出  按回执恢复本机记录，成功返回 0，失败返回 -1。 */
 static int recover(struct voice_store *s,struct ble_link *b,const char *device,uint16_t *seq)
 {
     sqlite3_stmt *row=NULL; /* 查找此设备最后一次可核对的请求。 */
@@ -95,6 +113,9 @@ static int recover(struct voice_store *s,struct ble_link *b,const char *device,u
     close(dir); /* 回收目录。 */
     return ret; /* 失败保留待核验状态。 */
 }
+/* 作用  协调一次录入、覆盖或取消的双端登记。
+ * 输入  人物库、BLE 连接、设备标识、槽号、人物编号、覆盖和取消选项。
+ * 输出  按会话更新本机记录及样本，成功返回 0，失败返回 -1。 */
 static int enroll(struct voice_store *s,struct ble_link *b,const char *device,int slot,int person,int replace,int cancel_only)
 {
     uint8_t q[17]={0x10},caps[18],snap[50]; /* 当前协议的完整固定长度负载。 */
@@ -197,6 +218,9 @@ out:
     return ret; /* 交由面板显示结果。 */
 }
 
+/* 作用  运行 smartglass_enroll 登记命令。
+ * 输入  命令行中的设备、目录、人物、槽位和操作选项。
+ * 输出  返回进程状态，0 成功，2 表示参数错误，其他非零值表示失败。 */
 int main(int argc,char **argv)
 {
     struct voice_store store; /* 该进程持有的数据库连接。 */

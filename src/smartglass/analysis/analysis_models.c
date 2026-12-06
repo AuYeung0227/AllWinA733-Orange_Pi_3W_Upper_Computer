@@ -11,6 +11,9 @@
 
 #define VAD_WINDOW 512 /* Silero 在 16 kHz 下每 32 ms 检查一次语音。 */
 
+/* 作用  记录一个推理阶段经过的毫秒数。
+ * 输入  上一阶段的时钟标记 previous 及阶段名 phase。
+ * 输出  更新标记并按需写诊断信息，无返回值。 */
 static void profile_phase(struct timespec *previous, const char *phase)
 {
     struct timespec now; /* 本阶段已经完成，读取实际经过的时间。 */
@@ -22,11 +25,17 @@ static void profile_phase(struct timespec *previous, const char *phase)
     fprintf(stderr, "profile phase=%s ms=%.3f\n", phase, ms); /* 仅记录阶段名和用时。 */
 }
 
+/* 作用  标明实际参与分析的 Sherpa 运行库版本。
+ * 输入  无参数。
+ * 输出  返回运行库持有的版本字符串。 */
 const char *analysis_runtime_version(void)
 {
     return SherpaOnnxGetVersionStr(); /* 记录实际推理程序的运行库版本。 */
 }
 
+/* 作用  取出 VAD 队列中已就绪的语音区间。
+ * 输入  检测器、区间缓冲 spans、已有数量和源音频采样数。
+ * 输出  更新 spans 与 count，成功返回 0，无法取段或容量不足返回 -1。 */
 static int take_vad(const SherpaOnnxVoiceActivityDetector *vad, struct analysis_span *spans,
                     size_t *count, int32_t samples)
 {
@@ -49,6 +58,9 @@ static int take_vad(const SherpaOnnxVoiceActivityDetector *vad, struct analysis_
     return 0; /* 当前队列已读完。 */
 }
 
+/* 作用  用 Silero 查找录音中的有效语音。
+ * 输入  模型选项、浮点音频、采样数和中断标志。
+ * 输出  填入 spans、count，成功返回 0，模型失败或中断返回 -1。 */
 int analysis_find_speech(const struct analysis_options *options, const float *audio, int32_t samples,
                        struct analysis_span *spans, size_t *count, const volatile sig_atomic_t *interrupted)
 {
@@ -95,6 +107,9 @@ out:
     return ret; /* 由上层处理失败或无语音。 */
 }
 
+/* 作用  将模型的秒时间戳换算成有界采样位置。
+ * 输入  秒数 seconds 和允许的末端采样位置 last。
+ * 输出  返回落在 0 到 last 范围内的采样位置。 */
 static int32_t sample_at(float seconds, int32_t last)
 {
     double position = (double)seconds * ANALYSIS_RATE; /* 说话人模型以秒提供时间戳。 */
@@ -106,6 +121,9 @@ static int32_t sample_at(float seconds, int32_t last)
     return (int32_t)(position + 0.5); /* 舍入为最接近的实际样本。 */
 }
 
+/* 作用  取得按时间定位的说话人发言区间。
+ * 输入  模型配置、音频、采样数和中断标志。
+ * 输出  填入 turns、count，成功返回 0，失败或中断返回 -1。 */
 int analysis_find_turns(const struct analysis_options *options, const float *audio, int32_t samples,
                       struct analysis_turn *turns, size_t *count, const volatile sig_atomic_t *interrupted)
 {
@@ -177,6 +195,9 @@ out:
     return ret; /* 下一阶段使用已经复制的时间轴。 */
 }
 
+/* 作用  用完整 CPU 识别器解码一个语音片段。
+ * 输入  输出流、识别器、音频及片段的采样范围。
+ * 输出  向流写入 JSON 字符串，成功返回 0，失败返回 -1。 */
 static int write_text(FILE *out, const SherpaOnnxOfflineRecognizer *recognizer, const float *audio,
                       const struct analysis_span *span)
 {
@@ -202,6 +223,9 @@ static int write_text(FILE *out, const SherpaOnnxOfflineRecognizer *recognizer, 
     return ret; /* 上层决定是否保持结果文件为未发布状态。 */
 }
 
+/* 作用  给各句写入时间、身份、重叠标志和识别文字。
+ * 输入  输出流、推理配置、音频、分句数组、身份表及中断标志。
+ * 输出  写入各段 JSON，成功返回 0，失败或中断返回 -1。 */
 static int write_transcript(FILE *out, const struct analysis_options *options, const float *audio,
                             const struct dialogue_line *lines, size_t span_count,
                             const struct voice_identity ids[ANALYSIS_MAX_SPEAKERS],
@@ -260,6 +284,9 @@ out:
     return ret; /* 不直接决定文件是否可发布。 */
 }
 
+/* 作用  串起一个录音窗口的检测、分人、认人和转写。
+ * 输入  输出流、音频、采样数、模型配置和中断标志。
+ * 输出  向流追加本窗的分段记录，成功返回 0，失败返回 -1。 */
 int analysis_write_segments(FILE *out, const float *audio, int32_t samples,
                             const struct analysis_options *options, const volatile sig_atomic_t *interrupted)
 {

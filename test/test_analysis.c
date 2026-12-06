@@ -6,6 +6,9 @@
 #include <stdlib.h> /* 释放测试 WAV 返回的样本。 */
 #include <string.h> /* 逐字节核对 JSON 转义和测试命令。 */
 
+/* 作用  以小端顺序填充 WAV 测试字段。
+ * 输入  目标字节数组、数值和字段宽度。
+ * 输出  写入指定字节，无返回值。 */
 static void put_value(unsigned char *bytes, uint32_t number, int width)
 {
     int i; /* 每次保存一个小端序字节。 */
@@ -14,6 +17,9 @@ static void put_value(unsigned char *bytes, uint32_t number, int width)
         bytes[i] = (unsigned char)(number >> (8 * i)); /* 保留当前字节的低位部分。 */
 }
 
+/* 作用  为解析器构建正常或故意截断的 WAV。
+ * 输入  输出文件、样本数、声道数及截断标志。
+ * 输出  向流写入合成文件，无返回值。 */
 static void fixture(FILE *out, uint32_t samples, int channels, int truncated)
 {
     unsigned char header[54] = {0}; /* 在标准 WAV 中插入奇数长度的 JUNK 块。 */
@@ -45,6 +51,9 @@ static void fixture(FILE *out, uint32_t samples, int channels, int truncated)
     }
 }
 
+/* 作用  验证受支持的 WAV 与无效文件处理。
+ * 输入  无，自建测试输入。
+ * 输出  通过断言核对解码结果，无返回值。 */
 static void test_wav(void)
 {
     FILE *f; /* 每个场景使用独立的临时 WAV。 */
@@ -79,6 +88,9 @@ static void test_wav(void)
     assert(!fclose(f)); /* 清理长度边界样本。 */
 }
 
+/* 作用  检查语音区间的处理和说话人对齐。
+ * 输入  无，使用合成区间。
+ * 输出  通过断言核对边界和归属，无返回值。 */
 static void test_spans(void)
 {
     struct analysis_span spans[4] = {0}, target = {0, 10000}; /* 保留 VAD 裁剪及说话人匹配样例。 */
@@ -101,6 +113,9 @@ static void test_spans(void)
     assert(0 > analysis_speaker(&target, NULL, 0)); /* 没有结果时也保持 unknown。 */
 }
 
+/* 作用  验证 JSON 字符串的转义。
+ * 输入  无，使用内置测试文本。
+ * 输出  通过断言核对输出文本，无返回值。 */
 static void test_json(void)
 {
     const char expected[] = "\"中文\\\"\\\\\\u000a\""; /* 双引号、反斜杠、换行应有正确转义。 */
@@ -115,6 +130,9 @@ static void test_json(void)
     assert(!fclose(out)); /* 归还测试临时文件。 */
 }
 
+/* 作用  运行分析核心测试或生成命令行测试用 WAV。
+ * 输入  命令行参数，生成模式需要目标路径。
+ * 输出  测试通过或生成成功返回 0，断言失败终止。 */
 int main(int argc, char **argv)
 {
     FILE *out; /* CLI 测试也使用这里构造的无个人数据输入。 */

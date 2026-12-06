@@ -48,6 +48,9 @@ struct recording {
     int64_t started_ms, last_mono, checkpoint_ms; /* 当前片段接收时间和落盘节拍。 */
 };
 
+/* 作用  为收包或归档取得毫秒时间戳。
+ * 输入  realtime 指定日历时钟或单调时钟。
+ * 输出  返回毫秒数，读时钟失败返回 -1。 */
 int64_t recording_clock_ms(int realtime)
 {
     struct timespec ts = {0}; /* 接收系统时钟返回值。 */
@@ -57,6 +60,9 @@ int64_t recording_clock_ms(int realtime)
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000; /* 纳秒转换为毫秒。 */
 }
 
+/* 作用  对本次录音写入应用保留空间设置。
+ * 输入  录音状态、目标描述符和额外字节数。
+ * 输出  允许写入返回 0，空间检查失败返回 -1。 */
 static int recording_check_space(const struct recording *r, int fd, uint64_t extra_bytes)
 {
     if (0 == archive_check_space(fd, r->min_free_mib, extra_bytes)) /* 会话内沿用同一个最低保留量。 */
@@ -68,6 +74,9 @@ static int recording_check_space(const struct recording *r, int fd, uint64_t ext
     return -1; /* 空间不足或预检查失败均不继续写。 */
 }
 
+/* 作用  逐级建立录音目录。
+ * 输入  所需目录路径 path。
+ * 输出  目录就绪返回 0，失败返回 -1。 */
 static int make_directories(const char *path)
 {
     char buf[PATH_MAX] = {0}; /* 用于逐级构造目录。 */
@@ -95,6 +104,9 @@ static int make_directories(const char *path)
     return 0; /* 根目录及必要父目录均可用。 */
 }
 
+/* 作用  用实际帧数更新当前 WAV 的文件头。
+ * 输入  持有当前文件描述符和帧数的录音器 r。
+ * 输出  写头成功返回 0，失败返回 -1。 */
 static int wav_header(struct recording *r)
 {
     uint8_t header[ARCHIVE_WAV_HEADER_SIZE]; /* 与恢复程序使用同一种 PCM WAV 格式。 */
@@ -113,6 +125,9 @@ static int wav_header(struct recording *r)
     return 0; /* 当前长度已写入头部。 */
 }
 
+/* 作用  同步已写入的音频和原始包并提交检查点。
+ * 输入  当前录音状态 r。
+ * 输出  成功返回 0，任一步持久化失败返回 -1。 */
 static int sync_checkpoint(struct recording *r)
 {
     if (0 > wav_header(r) || 0 > fsync(r->raw_fd) || 0 > fsync(r->wav_fd)) /* 检查点提交之前，先同步原始包和 PCM。 */
@@ -122,6 +137,9 @@ static int sync_checkpoint(struct recording *r)
     return 0; /* 这个片段的当前数据已经提交。 */
 }
 
+/* 作用  同步日期目录和根目录的目录项。
+ * 输入  录音状态及所涉目录路径 path。
+ * 输出  同步成功返回 0，失败返回 -1。 */
 static int sync_day(const struct recording *r, const char *path)
 {
     int fd, ret, error; /* 日期目录描述符与同步结果。 */
@@ -137,6 +155,9 @@ static int sync_day(const struct recording *r, const char *path)
     return 0 > ret ? -1 : fsync(r->root_fd); /* 同步录音根目录引用的日期目录。 */
 }
 
+/* 作用  记录本段录音的状态、统计和结束原因。
+ * 输入  录音状态、状态字符串 status 及原因 reason。
+ * 输出  写出片段元数据，成功返回 0，失败返回 -1。 */
 static int metadata(struct recording *r, const char *status, const char *reason)
 {
     char path[PATH_MAX], target[PATH_MAX], text[1024]; /* 固定容量路径与受控字段的 JSON。 */
@@ -170,6 +191,9 @@ out:
     return ret; /* 上层决定是否停止当前录音。 */
 }
 
+/* 作用  结束当前片段并提交已经取得的音频和元数据。
+ * 输入  录音状态、结束原因及是否不完整标志。
+ * 输出  封存或无打开片段返回 0，收尾失败返回 -1。 */
 static int seal_clip(struct recording *r, const char *reason, int incomplete)
 {
     char source[PATH_MAX], target[PATH_MAX]; /* WAV 临时路径和正式路径。 */
@@ -203,6 +227,9 @@ static int seal_clip(struct recording *r, const char *reason, int incomplete)
     return ret; /* 磁盘错误由线程传递给接收端。 */
 }
 
+/* 作用  为一段新录音选择目录并打开归档文件。
+ * 输入  录音状态、首个接收包及其序号。
+ * 输出  成功初始化片段返回 0，建目录或打开文件失败返回负值。 */
 static int open_clip(struct recording *r, const struct received_packet *packet, uint16_t sequence)
 {
     struct tm local = {0}; /* 保存第一包接收时刻的本地日期。 */
@@ -276,6 +303,9 @@ fail:
     return result; /* 将系统和库错误分类交给线程处理。 */
 }
 
+/* 作用  校验序号、解码一帧并按需要换卷。
+ * 输入  写盘线程的录音状态和完整接收包。
+ * 输出  正常处理或按规则跳过返回 0，归档或解码失败返回负值。 */
 static int process_packet(struct recording *r, const struct received_packet *packet)
 {
     uint16_t sequence; /* 当前完整通知中的包号。 */
@@ -347,6 +377,9 @@ static int process_packet(struct recording *r, const struct received_packet *pac
     return 0; /* 当前完整帧保存成功。 */
 }
 
+/* 作用  从有界队列取包，独占解码器和归档文件。
+ * 输入  指向录音器状态的线程参数 arg。
+ * 输出  更新失败状态及归档文件，线程结果供 recording_stop 回收。 */
 static void *writer_thread(void *arg)
 {
     struct recording *r = arg; /* 线程独占文件和解码状态。 */
@@ -428,6 +461,9 @@ fail:
     return NULL; /* 等待主线程 join 回收。 */
 }
 
+/* 作用  建立接收队列并启动后台归档线程。
+ * 输入  录音器输出地址、根目录、每段帧数和最低剩余 MiB。
+ * 输出  成功返回 0 并交出 result，初始化失败返回 -1。 */
 int recording_start(struct recording **result, const char *root, uint32_t segment_frames, uint32_t min_free_mib)
 {
     struct recording *r = NULL; /* 失败前不向调用者暴露半初始化状态。 */
@@ -499,6 +535,9 @@ err_files:
     return -1; /* 向连接逻辑报告失败。 */
 }
 
+/* 作用  在接收线程将一条通知复制进写盘队列。
+ * 输入  录音器、通知及字节数、单调及日历毫秒戳。
+ * 输出  入队或按队列策略处理返回 0，不能继续接收返回 -1。 */
 int recording_post(struct recording *r, const uint8_t *data, size_t size, int64_t mono_ms, int64_t real_ms)
 {
     struct received_packet *packet; /* 指向锁内准备填充的队列槽位。 */
@@ -524,6 +563,9 @@ int recording_post(struct recording *r, const uint8_t *data, size_t size, int64_
     return 0; /* 此通知已经由队列持有。 */
 }
 
+/* 作用  查询写盘线程是否已经失败。
+ * 输入  受互斥保护的录音器状态。
+ * 输出  失败返回非零，可继续时返回 0。 */
 int recording_failed(struct recording *r)
 {
     int failed, ret; /* 保存故障快照和同步返回码。 */
@@ -536,6 +578,9 @@ int recording_failed(struct recording *r)
     return failed; /* 返回当前后台是否失败。 */
 }
 
+/* 作用  停止入队、等待归档线程收尾并释放录音器。
+ * 输入  录音器、结束原因和片段是否不完整。
+ * 输出  成功返回 0，后台或收尾失败返回 -1。 */
 int recording_stop(struct recording *r, const char *reason, int incomplete)
 {
     int failed, ret; /* 保存线程结果和最终状态。 */

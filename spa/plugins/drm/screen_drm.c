@@ -12,6 +12,9 @@
 #include "screen_drm.h" /* 声明本模块的查询入口。 */
 #include "screen_panel.h" /* 使用同一显存路径绘制录音界面。 */
 
+/* 作用  枚举 DRM 输出并报告连接与显示模式。
+ * 输入  DRM 设备路径。
+ * 输出  打印设备信息，成功返回 0，失败返回 -1。 */
 int screen_drm_check(const char *path)
 {
     drmModeRes *resources = NULL; /* 持有 DRM 资源列表。 */
@@ -70,6 +73,9 @@ out:
     return ret; /* 仅表示诊断调用是否完成。 */
 }
 
+/* 作用  查找当前已连接且有显示模式的 HDMI。
+ * 输入  DRM 描述符和已获取的显示资源。
+ * 输出  返回选中的连接器，由调用者释放，未找到返回 NULL。 */
 static drmModeConnector *screen_drm_hdmi(int fd, const drmModeRes *resources)
 {
     drmModeConnector *selected = NULL, *current; /* 只保留一个可测试的 HDMI 接口。 */
@@ -97,6 +103,9 @@ static drmModeConnector *screen_drm_hdmi(int fd, const drmModeRes *resources)
     return selected; /* 若找到则由调用者释放。 */
 }
 
+/* 作用  为 HDMI 选择可用的显示控制器。
+ * 输入  DRM 描述符、显示资源和目标连接器。
+ * 输出  返回可用 CRTC 编号，无法选择时返回 0。 */
 static uint32_t screen_drm_idle_crtc(int fd, const drmModeRes *resources, const drmModeConnector *connector)
 {
     drmModeEncoder *encoder; /* 每次只持有一个连接器可用的编码器。 */
@@ -135,6 +144,9 @@ static uint32_t screen_drm_idle_crtc(int fd, const drmModeRes *resources, const 
     return candidate; /* 零表示没有可安全测试的控制器。 */
 }
 
+/* 作用  按程序的显示优先级选择 HDMI 模式。
+ * 输入  带模式列表的连接器。
+ * 输出  返回连接器内部的模式指针，具体选择取决于公布的模式。 */
 static drmModeModeInfo *screen_drm_select_mode(drmModeConnector *connector)
 {
     drmModeModeInfo *mode = &connector->modes[0]; /* 确认模式至少有一个后调用。 */
@@ -153,6 +165,9 @@ static drmModeModeInfo *screen_drm_select_mode(drmModeConnector *connector)
     return mode; /* 连接器释放前有效。 */
 }
 
+/* 作用  向 DRM 缓冲区绘制测试画面。
+ * 输入  像素地址、每行字节数、宽和高。
+ * 输出  原地写入图像，无返回值。 */
 static void screen_drm_draw(uint32_t *pixels, uint32_t pitch, unsigned int width, unsigned int height)
 {
     static const uint32_t colors[] = {0xffffff, 0xffff00, 0x00ffff, 0x00ff00, 0xff00ff, 0xff0000, 0x0000ff, 0x000000}; /* 直接用标准 XRGB8888 色条检查通道。 */
@@ -172,6 +187,9 @@ static void screen_drm_draw(uint32_t *pixels, uint32_t pitch, unsigned int width
     }
 }
 
+/* 作用  配置 DRM 输出、显示面板或测试图并在退出时恢复。
+ * 输入  设备路径、停止标志及可选面板。
+ * 输出  成功返回 0，设置、显示或恢复失败返回 -1。 */
 int screen_drm_run(const char *path, const volatile sig_atomic_t *stop, struct screen_panel *panel)
 {
     drmModeRes *resources = NULL; /* 设备资源列表。 */

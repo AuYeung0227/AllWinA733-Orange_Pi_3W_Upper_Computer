@@ -12,6 +12,9 @@
 #include "screen_archive.h" /* 复用已完成 WAV 的格式检查。 */
 #include "screen_playback.h" /* 面板异步播放接口。 */
 
+/* 作用  将 16 kHz 单声道 PCM 插值为 48 kHz 双声道。
+ * 输入  输入采样、采样数、跨块衔接的前一样本及输出缓冲。
+ * 输出  每个输入样本写出三帧立体声，更新前一样本，无返回值。 */
 static void playback_stereo_48k(const uint16_t *input, size_t count, int *previous, int16_t *output)
 {
     size_t i; /* 输入中的一个采样点就是一帧 16 kHz 单声道。 */
@@ -29,6 +32,9 @@ static void playback_stereo_48k(const uint16_t *input, size_t count, int *previo
     }
 }
 
+/* 作用  在播放子进程中把一段 WAV 正文写入 ALSA。
+ * 输入  已打开文件、PCM 字节数、设备名和正文起始偏移。
+ * 输出  正常播放并排空返回 0，读取或设备失败返回 -1。 */
 static int playback_wav(int fd, uint32_t remaining, const char *device,off_t start)
 {
     snd_pcm_t *pcm = NULL; /* 播放进程独占声卡句柄。 */
@@ -122,6 +128,9 @@ out:
     return result; /* 父进程用退出码更新提示。 */
 }
 
+/* 作用  接管已定位的 PCM 描述符并启动分段回听。
+ * 输入  播放状态、文件描述符、字节数、设备和起止毫秒，结束值 0 表示播到结尾。
+ * 输出  各分支均接管描述符，成功记下子进程并返回 0，失败返回 -1。 */
 int screen_playback_fd(struct screen_playback *playback,int fd,uint32_t bytes,const char *device,uint32_t begin_ms,uint32_t end_ms)
 {
     struct sigaction action = {0}; /* 子进程恢复 SIGTERM 的默认终止行为。 */
@@ -187,6 +196,9 @@ int screen_playback_fd(struct screen_playback *playback,int fd,uint32_t bytes,co
     return 0; /* 立即返回并继续触摸及接收事件处理。 */
 }
 
+/* 作用  从选中录音回听指定毫秒区间。
+ * 输入  播放状态、根目录、条目、设备及起止时间。
+ * 输出  成功启动返回 0，打开或启动失败返回 -1。 */
 int screen_playback_range(struct screen_playback *playback,const char *root,const struct screen_recording *item,const char *device,uint32_t begin_ms,uint32_t end_ms)
 {
     uint32_t bytes=0; /* 保存归档模块核验过的 PCM 长度。 */
@@ -195,11 +207,17 @@ int screen_playback_range(struct screen_playback *playback,const char *root,cons
     return screen_playback_fd(playback,fd,bytes,device,begin_ms,end_ms); /* 播放器接管并关闭文件。 */
 }
 
+/* 作用  从头播放列表中的整段录音。
+ * 输入  播放状态、根目录、选中条目及 ALSA 设备。
+ * 输出  接收播放请求返回 0，失败返回 -1。 */
 int screen_playback_start(struct screen_playback *p,const char *root,const struct screen_recording *item,const char *device)
 {
     return screen_playback_range(p,root,item,device,0,0); /* 列表原有按钮继续播放整段。 */
 }
 
+/* 作用  轮询子进程并更新播放结果。
+ * 输入  播放状态。
+ * 输出  回收进程或更新结束状态返回 1，否则返回 0。 */
 int screen_playback_update(struct screen_playback *playback)
 {
     int status; /* 子进程退出码。 */
@@ -218,6 +236,9 @@ int screen_playback_update(struct screen_playback *playback)
     return 1; /* 告知面板需要重绘。 */
 }
 
+/* 作用  请求当前播放子进程退出。
+ * 输入  播放状态。
+ * 输出  需要停止时发送信号并标记正在停止，无返回值。 */
 void screen_playback_stop(struct screen_playback *playback)
 {
     if (0 < playback->pid && SCREEN_PLAYBACK_STOPPING != playback->state) { /* 只向当前播放子进程发一次退出通知。 */
@@ -226,6 +247,9 @@ void screen_playback_stop(struct screen_playback *playback)
     }
 }
 
+/* 作用  退出面板时停止并回收播放器。
+ * 输入  播放状态。
+ * 输出  清理子进程及播放状态，无返回值。 */
 void screen_playback_close(struct screen_playback *playback)
 {
     struct timespec delay = {.tv_sec = 0, .tv_nsec = 25000000}; /* 短休眠避免退出时忙等。 */

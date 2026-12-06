@@ -31,12 +31,18 @@ struct model_files {
     char speaker[PATH_MAX]; /* CAM++ 说话人嵌入模型。 */
 };
 
+/* 作用  通知分析循环处理终止请求。
+ * 输入  进程收到的信号编号。
+ * 输出  设置中断标志，无返回值。 */
 static void stop_analysis(int signal_number)
 {
     (void)signal_number; /* SIGINT 和 SIGTERM 都请求取消当前任务。 */
     interrupted = 1; /* 保持信号处理器为异步安全的单一赋值。 */
 }
 
+/* 作用  显示录后分析命令的用法。
+ * 输入  接收帮助文本的文件流 out。
+ * 输出  帮助写入 out，无返回值。 */
 static void usage(FILE *out)
 {
     fprintf(out, "用法：smartglass_analyze INPUT.wav OUTPUT.json --asr-dir DIR --speaker-dir DIR\n"
@@ -45,6 +51,9 @@ static void usage(FILE *out)
             ANALYSIS_MAX_SECONDS); /* 明确模型目录和固定输入格式。 */
 }
 
+/* 作用  解析分析程序的模型目录和推理选项。
+ * 输入  命令行 argc、argv，以及接收配置的地址。
+ * 输出  填入两个目录和 options，返回 0，参数无效返回 -1。 */
 static int parse_options(int argc, char **argv, const char **asr_dir, const char **speaker_dir,
                          struct analysis_options *options)
 {
@@ -87,6 +96,9 @@ static int parse_options(int argc, char **argv, const char **asr_dir, const char
     return NULL == *asr_dir || NULL == *speaker_dir ? -1 : 0; /* 两套模型目录都必须明确提供。 */
 }
 
+/* 作用  校验单个模型文件并建立可用路径。
+ * 输入  目录 dir、文件名 name、路径缓冲区 path 与容量。
+ * 输出  写入完整路径，成功返回 0，路径或文件检查失败返回 -1。 */
 static int check_model(char *path, size_t capacity, const char *dir, const char *name)
 {
     int length, fd, ret; /* 保存拼接、文件检查、描述符状态。 */
@@ -114,6 +126,9 @@ static int check_model(char *path, size_t capacity, const char *dir, const char 
     return ret; /* 已获得的模型路径由调用者保留。 */
 }
 
+/* 作用  把分析所需的模型文件逐一对应到配置。
+ * 输入  转写和分人目录，以及 files、options 的存储空间。
+ * 输出  成功填入路径并返回 0，有模型不可用时返回 -1。 */
 static int prepare_models(struct analysis_options *options, struct model_files *files,
                           const char *asr_dir, const char *speaker_dir)
 {
@@ -131,6 +146,9 @@ static int prepare_models(struct analysis_options *options, struct model_files *
     return 0; /* 调用者保证文件路径数组在任务期间存活。 */
 }
 
+/* 作用  用本地套接字取得当前用户的分析任务锁。
+ * 输入  无参数，按进程的有效用户标识命名。
+ * 输出  返回持锁描述符，调用者关闭即解锁，失败返回 -1。 */
 static int acquire_job(void)
 {
     struct sockaddr_un address = {0}; /* 抽象 Unix 地址在内核中持有，不会留下锁文件。 */
@@ -156,6 +174,9 @@ static int acquire_job(void)
     return fd; /* 持有直到 main 释放，进程终止后内核自动释放。 */
 }
 
+/* 作用  检查输入 WAV，并记录后续分窗读取所需的信息。
+ * 输入  文件路径 path、是否允许分窗 windowed、接收结果的 source。
+ * 输出  成功返回 0 并留下打开的音频流及范围，失败返回 -1。 */
 static int open_audio(const char *path,struct audio_source *source,int windowed)
 {
     int fd=open(path,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW); /* 后续一直用同一文件，拒绝目录链接替换。 */
@@ -175,6 +196,9 @@ static int open_audio(const char *path,struct audio_source *source,int windowed)
     return 0; /* 输入边界已明确。 */
 }
 
+/* 作用  逐窗分析同一录音并写出完整时间轴。
+ * 输入  JSON 输出流、已打开的音频及模型配置。
+ * 输出  写入分段、运行信息和统计，成功返回 0，失败返回 -1。 */
 static int write_result(FILE *out,const struct audio_source *source,const struct analysis_options *options)
 {
     struct timespec start, end; /* 用单调时钟计算任务耗时。 */
@@ -240,6 +264,9 @@ static int write_result(FILE *out,const struct audio_source *source,const struct
                        elapsed_ms, elapsed_ms * ANALYSIS_RATE / samples, usage_info.ru_maxrss) ? -1 : 0; /* 用实际样本数计算 RTF，Linux 的 ru_maxrss 单位是 KiB。 */
 }
 
+/* 作用  完整写好临时结果后才发布到指定路径。
+ * 输入  目标名 output、输入音频及分析配置。
+ * 输出  成功生成最终 JSON 并返回 0，失败返回 -1。 */
 static int publish_result(const char *output,const struct audio_source *source,
                           const struct analysis_options *options)
 {
@@ -283,6 +310,9 @@ remove_temp:
     return ret; /* 仅在新 JSON 文件原子出现后返回成功。 */
 }
 
+/* 作用  运行 smartglass_analyze 离线分析入口。
+ * 输入  命令行指定的 WAV、JSON 和模型选项。
+ * 输出  返回进程退出码，0 成功，2 表示用法错误，其他非零值表示失败。 */
 int main(int argc, char **argv)
 {
     struct analysis_options options = {.language = "auto", .threads = 1, .speaker_count = -1}; /* 1 GB 板默认单线程，人数保持自动估算。 */

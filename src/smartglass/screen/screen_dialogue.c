@@ -9,12 +9,18 @@
 #include <string.h> /* 安全复制中文显示内容。 */
 #include <sys/stat.h> /* 限制可加载的结果文件大小。 */
 
+/* 作用  释放已载入的对话页。
+ * 输入  要关闭的对话结构。
+ * 输出  释放行数据并清空状态，无返回值。 */
 void screen_dialogue_close(struct screen_dialogue *d)
 {
     free(d->rows); /* 释放当前详情页持有的文本。 */
     memset(d,0,sizeof(*d)); /* 避免翻页或重新进入时使用旧索引。 */
 }
 
+/* 作用  以只读方式打开声纹与分析索引。
+ * 输入  录音根路径。
+ * 输出  成功返回 SQLite 连接，由调用者关闭，失败返回 NULL。 */
 static sqlite3 *open_index(const char *root)
 {
     char path[PATH_MAX]; /* 私有语音资料目录。 */
@@ -28,6 +34,9 @@ static sqlite3 *open_index(const char *root)
     return db; /* 调用者持有只读连接。 */
 }
 
+/* 作用  查找指定眼镜槽位及登记请求的可回听样本。
+ * 输入  录音根、设备、槽位、人物编号、请求号及长度输出地址。
+ * 输出  成功返回已定位的 WAV 描述符并填写字节数，由调用者关闭，失败返回 -1。 */
 int screen_enroll_wav(const char *root,const char *device,int slot,int person,long long request,uint32_t *bytes)
 {
     sqlite3 *db=open_index(root); /* 回听不修改库，也不需要连接眼镜。 */
@@ -60,6 +69,9 @@ out:
     return fd; /* 播放端接管这个文件。 */
 }
 
+/* 作用  查询登记请求的屏幕状态文字。
+ * 输入  录音根、请求号、文字缓冲区及容量。
+ * 输出  找到可显示状态时写入文字并返回 1，否则返回 0。 */
 int screen_enroll_state(const char *root,long long request,char *text,size_t capacity)
 {
     sqlite3 *db=open_index(root); /* 只读观察当前请求。 */
@@ -82,6 +94,9 @@ int screen_enroll_state(const char *root,long long request,char *text,size_t cap
     return ok; /* 未知时保持原反馈。 */
 }
 
+/* 作用  解析分析文件并校验各句的播放区间。
+ * 输入  对话结构、结果路径及录音时长（毫秒）。
+ * 输出  将对话行写入结构，成功返回 0，读取或校验失败返回 -1。 */
 static int read_lines(struct screen_dialogue *d,const char *path,uint32_t duration)
 {
     struct stat st; /* 限制 JSON 占用的内存。 */
@@ -135,6 +150,9 @@ done:
     return rc; /* 调用者可显示失败原因。 */
 }
 
+/* 作用  为当前录音加载对话详情。
+ * 输入  对话结构、录音根和所选条目。
+ * 输出  在结构中填入页面状态或对话行，成功返回 0，错误返回 -1。 */
 int screen_dialogue_load(struct screen_dialogue *d,const char *root,const struct screen_recording *item)
 {
     sqlite3 *db=open_index(root); /* 不创建文件。 */

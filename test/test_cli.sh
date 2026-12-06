@@ -12,6 +12,9 @@ trap 'exit 1' 1 2 15
 output="$test_dir/output"
 count=0
 
+# 作用  检查一条命令的实际退出状态。
+# 输入  期望状态、用例名及要执行的命令和参数。
+# 输出  保存命令输出供检查，状态不符时报告失败。
 check_status()
 {
     expected=$1

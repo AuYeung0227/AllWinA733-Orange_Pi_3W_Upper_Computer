@@ -9,15 +9,24 @@
 #include <sys/stat.h> /* 验证完整 WAV 的实际长度。 */
 #include <unistd.h> /* 同步、关闭和原子发布。 */
 
+/* 作用  读取登记协议中可能未对齐的 32 位字段。
+ * 输入  指向四个小端字节的 p。
+ * 输出  返回解码后的无符号值。 */
 uint32_t enroll_word(const uint8_t *p)
 {
     return (uint32_t)p[0] | (uint32_t)p[1]<<8 | (uint32_t)p[2]<<16 | (uint32_t)p[3]<<24; /* 不能假设固件字段对齐。 */
 }
+/* 作用  构造登记请求中的 32 位字段。
+ * 输入  可写的四字节缓冲 p 及数值 n。
+ * 输出  按小端顺序写入 p，无返回值。 */
 void enroll_put(uint8_t *p, uint32_t n)
 {
     for (unsigned i=0;i<4;i++) /* 小端顺序固定，与 CPU 对齐无关。 */
         p[i]=(uint8_t)(n>>(8*i)); /* 取出相应字节。 */
 }
+/* 作用  在登记线程中接收、核序并解码音频。
+ * 输入  指向本次 enroll_capture 状态的 arg。
+ * 输出  把 PCM 写入临时文件，更新帧数或错误标志，线程返回 NULL。 */
 static void *listen_audio(void *arg)
 {
     struct enroll_capture *c=arg; /* 只有本线程修改帧计数。 */
@@ -61,6 +70,9 @@ static void *listen_audio(void *arg)
     return NULL; /* 等待主线程关闭文件和解码器。 */
 }
 
+/* 作用  创建登记临时 WAV 并启动收音线程。
+ * 输入  采集状态、会话目录描述符、通知套接字和最低剩余 MiB。
+ * 输出  启动成功返回 0，准备文件、解码器或线程失败返回 -1。 */
 int enroll_capture_start(struct enroll_capture *c,int dir,int socket,uint32_t min_free_mib)
 {
     uint8_t header[ARCHIVE_WAV_HEADER_SIZE]; /* 建立零帧临时 WAV。 */
@@ -88,6 +100,9 @@ int enroll_capture_start(struct enroll_capture *c,int dir,int socket,uint32_t mi
     return -1; /* 保持错误可见。 */
 }
 
+/* 作用  结束登记线程，为后续核验保留 WAV 和收包信息。
+ * 输入  本次采集状态 c 和会话目录描述符 dir。
+ * 输出  收尾完整返回 0，收包或归档有误返回 -1。 */
 int enroll_capture_stop(struct enroll_capture *c,int dir)
 {
     uint8_t header[ARCHIVE_WAV_HEADER_SIZE]; /* 用实际帧数回填。 */
@@ -113,6 +128,9 @@ int enroll_capture_stop(struct enroll_capture *c,int dir)
     return ret || c->bad ? -1 : 0; /* 由上层结合设备终态判定。 */
 }
 
+/* 作用  把设备回执与本机帧数、序号核对后发布登记样本。
+ * 输入  会话目录描述符和设备终态快照。
+ * 输出  完整发布 WAV 返回 0，核验或文件操作失败返回 -1。 */
 int enroll_capture_publish(int dir,const uint8_t *s)
 {
     uint8_t r[12]; /* 重新读取本机实际收包凭据。 */

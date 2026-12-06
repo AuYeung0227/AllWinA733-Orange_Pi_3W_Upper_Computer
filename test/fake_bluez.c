@@ -19,6 +19,9 @@
 #define CONTROL SVC "/char0003" /* 测试控制特征路径。 */
 #define SYNC SVC "/char0004" /* 测试 OMI 加密特征路径。 */
 
+/* 作用  把模拟 BlueZ 对象的一个属性加入 D-Bus 字典。
+ * 输入  字典迭代器、属性名、类型、签名和值。
+ * 输出  推进迭代器并写入属性，无返回值。 */
 static void add_property(DBusMessageIter *props, const char *name, int type, const char *signature, const void *value)
 {
     DBusMessageIter entry, variant; /* 构造标准 sv 字典项。 */
@@ -31,6 +34,9 @@ static void add_property(DBusMessageIter *props, const char *name, int type, con
     assert(dbus_message_iter_close_container(props, &entry)); /* 完成字典项。 */
 }
 
+/* 作用  为测试客户端构造 GetManagedObjects 的响应。
+ * 输入  请求消息、模拟场景及连接标志。
+ * 输出  返回新建的应答消息，由发送方释放。 */
 static DBusMessage *managed(DBusMessage *request, const char *mode, int connected)
 {
     DBusMessage *reply = dbus_message_new_method_return(request); /* 创建真实方法回复。 */
@@ -89,6 +95,9 @@ static DBusMessage *managed(DBusMessage *request, const char *mode, int connecte
     return reply; /* 由服务主循环统一发送和释放。 */
 }
 
+/* 作用  通过测试套接字发送合成的音频通知。
+ * 输入  描述符、发包数及损坏帧标志。
+ * 输出  向接收端写入指定场景的数据，无返回值。 */
 static void send_audio(int fd, unsigned int count, int corrupt)
 {
     OpusEncoder *encoder = NULL; /* 只生成测试静音。 */
@@ -116,6 +125,9 @@ static void send_audio(int fd, unsigned int count, int corrupt)
     opus_encoder_destroy(encoder); /* 释放合成编码器。 */
 }
 
+/* 作用  在隔离总线上模拟眼镜及 BlueZ 服务。
+ * 输入  命令行提供的就绪文件路径和模拟模式。
+ * 输出  发布就绪标记并在消息循环中回应，测试结束由外部停止。 */
 int main(int argc, char **argv)
 {
     DBusError error; /* 隔离会话总线的错误对象。 */

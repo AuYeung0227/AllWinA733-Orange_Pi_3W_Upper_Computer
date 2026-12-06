@@ -18,6 +18,9 @@ for name in segmentation.int8.onnx campplus-zh-cn.onnx; do
     printf 'fixture only\n' > "$root/speakers/$name"
 done
 
+# 作用  使用固定测试音频和模型目录运行分析命令。
+# 输入  输出路径和本用例追加的命令行选项。
+# 输出  把测试结果交由分析程序写出，并传回其退出状态。
 analyze()
 {
     "$program" "$root/input.wav" "$@" --asr-dir "$root/models with space" --speaker-dir "$root/speakers"

@@ -4,6 +4,9 @@
 #include <unistd.h> /* 用管道发送 Linux 触摸事件。 */
 #include "screen_touch.h" /* 测试正式代码的读取和坐标转换。 */
 
+/* 作用  用合成输入事件验证点击、拖动过滤和多点选择。
+ * 输入  无。
+ * 输出  通过返回 0，断言失败终止。 */
 int main(void)
 {
     const struct input_event first[] = {

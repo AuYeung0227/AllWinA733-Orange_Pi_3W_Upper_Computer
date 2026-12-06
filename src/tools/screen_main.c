@@ -8,12 +8,18 @@
 
 static volatile sig_atomic_t stop_requested; /* 信号回调仅设置标记，显示资源由 main 释放。 */
 
+/* 作用  收到退出信号时通知显示循环收尾。
+ * 输入  信号编号。
+ * 输出  设置进程停止标志，无返回值。 */
 static void screen_stop_handler(int number)
 {
     (void)number; /* 两种退出信号使用同一条清理路径。 */
     stop_requested = 1; /* 在信号上下文只执行安全的标志赋值。 */
 }
 
+/* 作用  打印面板、触摸和显示测试的命令用法。
+ * 输入  帮助文字输出流。
+ * 输出  写入用法说明，无返回值。 */
 static void screen_usage(FILE *out)
 {
     fprintf(out, "用法：smartglass_screen --check | --pattern | --panel | --preview=路径\n"); /* 每次执行一种屏幕操作。 */
@@ -30,6 +36,9 @@ static void screen_usage(FILE *out)
     fprintf(out, "  --alsa-device=设备           本地 WAV 播放的 ALSA 输出（默认 default）\n"); /* 可指定实际声卡输出。 */
 }
 
+/* 作用  选择预览、设备检查或屏幕交互入口。
+ * 输入  命令行参数个数和参数数组。
+ * 输出  返回进程退出码，成功为 0，参数或执行失败为非零。 */
 int main(int argc, char **argv)
 {
     const char *path = NULL; /* 用户可以明确指定 FrameBuffer 节点。 */

@@ -7,6 +7,9 @@
 #include <sys/socket.h> /* 使用本地包 socket 替代无线链路。 */
 #include <unistd.h> /* 释放本用例的资源。 */
 
+/* 作用  验证眼镜登记数据、回执与本地声纹库的一致性。
+ * 输入  命令行指定的临时录音根。
+ * 输出  通过返回 0，断言失败终止。 */
 int main(int argc,char **argv)
 {
     struct voice_store s; /* 独立测试库。 */

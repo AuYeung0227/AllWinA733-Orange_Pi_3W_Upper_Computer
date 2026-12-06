@@ -8,6 +8,9 @@
 #include "screen_dialogue.h" /* 检查登记样本只回听正确的设备和槽位。 */
 #include <sqlite3.h> /* 仅用合成的临时索引模拟已经封存的登记。 */
 
+/* 作用  等待测试播放器切换至期望状态。
+ * 输入  播放状态对象及预期状态。
+ * 输出  通过断言核对退出状态和子进程回收，无返回值。 */
 static void wait_playback(struct screen_playback *playback, enum screen_playback_state state)
 {
     struct timespec delay = {.tv_sec = 0, .tv_nsec = 10000000}; /* 模拟事件循环的有限等待。 */
@@ -20,6 +23,9 @@ static void wait_playback(struct screen_playback *playback, enum screen_playback
     assert(0 == playback->pid && state == playback->state); /* 防止退出异常被当成播放成功。 */
 }
 
+/* 作用  检查归档、登记样本和 SD WAV 的回听流程。
+ * 输入  测试根目录及可选的登记或 SD 场景参数。
+ * 输出  使用测试 PCM 并核对结果，通过返回 0，断言失败终止。 */
 int main(int argc, char **argv)
 {
     struct screen_recording items[8]; /* 录音由 shell 测试生成，不读取真实用户音频。 */
