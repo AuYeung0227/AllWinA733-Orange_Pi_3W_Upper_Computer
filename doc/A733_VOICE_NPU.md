@@ -16,6 +16,8 @@
 
 ## 在虚拟机转换
 
+想从头练习全志工具链，可以先在 Ubuntu 编译完整 LeNet，再为 B6 声纹投影制作校准集、导出 INT8 NBG 并用厂商模拟器核对输出。训练权重的导出和换用自己的模型也有逐步命令。[ACUITY 量化与格式转换实操](B6_ACUITY_TUTORIAL.md)
+
 准备作者的中文 B6 LM 权重、对应的 ReDimNet2 源码、同一版 SenseVoice 的浮点与 INT8 ONNX。导出 B6 的开发环境需 PyTorch、ONNX、ONNX Runtime 和 NumPy。开发工具只放在开发机。下面从项目根目录运行，路径变量替换成自己现有文件。输出目录放转换产物。
 
 ```sh

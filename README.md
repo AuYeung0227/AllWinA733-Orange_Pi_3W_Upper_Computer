@@ -16,6 +16,7 @@
 | 板上存储与内存、模型选型、CPU 和 A733 NPU 验证 | [技术设计](doc/VOICE_HUB_TECHNICAL.md) |
 | M5–M8 开发顺序、板测用例和版本核对 | [开发路线](doc/VOICE_HUB_ROADMAP.md) |
 | 两个模型的实际 CPU/NPU 分工、构建、安装与资源实测 | [A733 模型部署](doc/A733_VOICE_NPU.md) |
+| 在 Ubuntu 从训练权重开始，练习全志整网量化、B6 声纹投影以及换成自己的模型 | [全志 ACUITY 量化与格式转换实操](doc/B6_ACUITY_TUTORIAL.md) |
 | 登记、人物比对和转写分别切回 CPU 的板测方法与耗时 | [分阶段性能对照](doc/A733_INFERENCE_PROFILE.md) |
 | 交给眼镜固件开发者的 BLE 接口及交付要求 | [固件交接](doc/BLE_ENROLLMENT_HANDOFF.md) |
 
