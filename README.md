@@ -8,7 +8,7 @@
 
 ## 下一阶段 · 跟着智能眼镜做端侧长期记忆
 
-**当前进度为规划完成，下一课从 [S1 第一步，读懂板上可用内存](doc/EDGE_MEMORY_PLAN.md#first-lesson) 开始。** S1–S8 是 M8 之后的学习计划，约 14 个学习日。下表中的功能均待实施和验收。
+**S1 进行中 · [Day 1 推理记录](doc/EDGE_MEMORY_RESULTS.md#day-1)**　Q4_K_M 单次推理正常完成，Prefill 为 49.50 tokens/s，Decode 为 21.54 tokens/s，合计用时 4.376 秒（不含初始化）。下一步复测离线问答和 1 GB 内存余量。S1–S8 预计约 14 个学习日。
 
 **先独立验证 Qwen，再统一适配上位机。** S1–S6 保持原 Linux 上位机程序、服务配置和启动流程不变，在没有收音、ASR 和声纹分析的独立时段测试。Qwen 部署与测试通过后，S7 才把[问答优先、分时运行](doc/EDGE_MEMORY_PLAN.md#qwen-first)接入上位机。问答期间不接收新音频，模型退出后再处理积压。重新录音需主动开始。1 GB 是否够用看[板端实测](doc/EDGE_MEMORY_TESTS.md#t1)。
 

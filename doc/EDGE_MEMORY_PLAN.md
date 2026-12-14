@@ -2,7 +2,7 @@
 
 [项目首页](../README.md) · [测试与排障手册](EDGE_MEMORY_TESTS.md) · [1 GB 内存预算](#qwen-first) · [第一课](#first-lesson) · [问答切换步骤](#switching) · [接入现有转写的条件](#handoff)
 
-**进度（2026-12-13）**　已完成规划。S1–S8 全部待实践，未连接开发板、未部署 Qwen。现有程序以 [main 的 70ad4f1](https://github.com/AuYeung0227/AllWinA733-Orange_Pi_3W_Upper_Computer/tree/70ad4f1bee9643537819defc3d20fd2dbfbf6162) 为阅读基线。M0–M8 继续表示原项目里程碑。
+**进度（2026-12-14）**　S1 进行中。[Day 1 记录](EDGE_MEMORY_RESULTS.md#day-1)显示一次 Q4_K_M 推理正常完成，下一步复测离线问答和内存余量。现有程序以 [main 的 70ad4f1](https://github.com/AuYeung0227/AllWinA733-Orange_Pi_3W_Upper_Computer/tree/70ad4f1bee9643537819defc3d20fd2dbfbf6162) 为阅读基线。M0–M8 继续表示原项目里程碑。
 
 **本轮边界**　先独立完成 Qwen 的部署和测试，之后统一适配上位机。S1–S6 使用源码树外的实验目录、独立启动命令和临时数据库。原 Linux 程序、Make/Meson、用户服务、配置、启动流程及真实录音库均保持原样。通过[接入前验收](EDGE_MEMORY_TESTS.md#before-integration)后才进入 S7。下文的自动切换、队列控制和界面联动都属于后期设计。
 

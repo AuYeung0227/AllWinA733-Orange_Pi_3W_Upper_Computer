@@ -1,6 +1,6 @@
 # 开发计划：AllWinA733（Orange_Pi_3W_Upper_Computer）
 
-**2026-12-13 更新** · M8 之后按 [S1–S8 端侧长期记忆教学路线](doc/EDGE_MEMORY_PLAN.md)推进。当前只完成规划，下一步是 [S1 板端只读检查](doc/EDGE_MEMORY_PLAN.md#first-lesson)。下文保留早期阶段的需求与历史环境，当前部署以 [README](README.md) 和[最近的性能对照](doc/A733_INFERENCE_PROFILE.md)为准。
+**2026-12-14 更新** · M8 之后按 [S1–S8 端侧长期记忆教学路线](doc/EDGE_MEMORY_PLAN.md)推进。S1 已记录 [Day 1 单次推理结果](doc/EDGE_MEMORY_RESULTS.md#day-1)，继续按 [T1](doc/EDGE_MEMORY_TESTS.md#t1) 核对离线复现、内存余量和思考开关。下文保留早期阶段的需求与历史环境，当前部署以 [README](README.md) 和[最近的性能对照](doc/A733_INFERENCE_PROFILE.md)为准。
 
 **新增约束**　S1–S6 用独立目录和合成数据部署、验证 Qwen，保持原 Linux 上位机代码、构建、服务配置与启动流程不变。[独立测试通过](doc/EDGE_MEMORY_TESTS.md#before-integration)后才在 S7 统一适配。1 GB 版以[前台 Qwen 问答优先](doc/EDGE_MEMORY_PLAN.md#qwen-first)。从装载到释放，Qwen 与新音频接收、ASR、分人、声纹处理和向量模型互斥。原 M0–M8 的持续收音用例仍在语音模式执行，另用 [T7](doc/EDGE_MEMORY_TESTS.md#t7) 验证切换与恢复。
 
